@@ -3,7 +3,7 @@ extends Control
 ## Клиент игры «Покерный двор».
 ## Состояние матча приходит с FastAPI-сервера; клиент отправляет только команды ходов.
 
-const DEFAULT_SERVER_URL := "ws://192.168.2.4:3322/ws"
+const DEFAULT_SERVER_URL := "ws://176.53.245.145:3322/ws"
 
 const SUITS := ["c", "d", "h", "s"]
 const RANK_FILE := {
