@@ -1,13 +1,9 @@
 extends Control
 
-## Каркас игры «Покерный двор».
-## Правила:
-## - поле 5x5 в центре стола, каждая клетка — карта из колоды;
-## - на нижнем ряду стоят белые король и башня, на верхнем — чёрные;
-## - игроки по очереди двигают короля или башню на соседнюю клетку;
-## - вместо хода можно убрать карту из-под своего короля в одну из пяти ячеек слева;
-## - когда все пять ячеек заполнены, сравниваются покерные комбинации
-##   2 карты руки + 5 общих карт у каждого игрока.
+## Клиент игры «Покерный двор».
+## Состояние матча приходит с FastAPI-сервера; клиент отправляет только команды ходов.
+
+const DEFAULT_SERVER_URL := "ws://192.168.2.4:3322/ws"
 
 const SUITS := ["c", "d", "h", "s"]
 const RANK_FILE := {
@@ -71,6 +67,25 @@ const CASTLE_DIRECTION_VECTORS := {
 	"sw": Vector2(-0.70710678, 0.70710678),
 	"nw": Vector2(-0.70710678, -0.70710678),
 }
+const ADJACENT_OFFSETS := [
+	Vector2i(-1, -1), Vector2i(0, -1), Vector2i(1, -1),
+	Vector2i(-1, 0), Vector2i(1, 0),
+	Vector2i(-1, 1), Vector2i(0, 1), Vector2i(1, 1),
+]
+const KNIGHT_OFFSETS := [
+	Vector2i(1, -2), Vector2i(2, -1), Vector2i(2, 1), Vector2i(1, 2),
+	Vector2i(-1, 2), Vector2i(-2, 1), Vector2i(-2, -1), Vector2i(-1, -2),
+]
+const ROOK_DIRECTIONS := [
+	Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+]
+const BISHOP_DIRECTIONS := [
+	Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1),
+]
+const QUEEN_DIRECTIONS := [
+	Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+	Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1),
+]
 const HP_MAX := 2
 const PROTECTED_BLUE := Color(0.30, 0.64, 1.0, 0.26)
 const PROTECTED_RED := Color(1.0, 0.30, 0.28, 0.24)
@@ -109,17 +124,27 @@ const TEXT_MAIN := Color(0.95, 0.93, 0.84)
 const TEXT_DIM := Color(0.74, 0.79, 0.70)
 const GOLD := Color(0.95, 0.79, 0.38)
 
-var deck: Array = []
+var deck_count := 0
 var board: Array = []
 var community: Array = [null, null, null, null, null]
 var hands: Dictionary = {"white": [], "black": []}
 var pieces: Dictionary = {}
-var king_hp := {"white": HP_MAX, "black": HP_MAX}
-var castle_directions := {"white_castle": "nw", "black_castle": "sw"}
-var current_player := "white"
+var king_hp := {"white": 0, "black": 0}
+var castle_directions := {}
+var current_player := ""
 var selected_piece_id := ""
 var game_over := false
 var result: Dictionary = {}
+
+var my_side := ""
+var opponent_side := ""
+var network_state := "idle"
+var server_error := ""
+var socket: WebSocketPeer = null
+var pending_find := false
+var pending_action := false
+var server_url := DEFAULT_SERVER_URL
+var card_texture_cache: Dictionary = {}
 
 var board_layer: Control
 var slots_layer: Control
@@ -133,17 +158,38 @@ var table_label: Label
 var deck_label: Label
 var hint_label: Label
 var collect_button: Button
-var rotate_button: Button
 var skip_button: Button
-var white_hearts_label: Label
-var black_hearts_label: Label
+var own_hand_label: Label
+var opponent_info_label: Label
+var own_hearts_label: Label
+var opponent_hearts_label: Label
 var piece_material: ShaderMaterial
 
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for argument in OS.get_cmdline_user_args():
+		if argument.begins_with("--server="):
+			server_url = argument.substr("--server=".length())
 	_build_static_ui()
-	_start_game()
+	_clear_game_view()
+	_render()
+	_center_window()
+
+
+func _center_window() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var screen_size := DisplayServer.screen_get_size()
+	var window_size := DisplayServer.window_get_size()
+	DisplayServer.window_set_position(Vector2i(
+		maxi(0, (screen_size.x - window_size.x) / 2),
+		maxi(0, (screen_size.y - window_size.y) / 2)
+	))
+
+
+func _process(_delta: float) -> void:
+	_poll_network()
 
 
 # ---------------------------------------------------------------------------
@@ -173,14 +219,14 @@ func _build_static_ui() -> void:
 
 	# Заголовок и подпись.
 	_label(ui_layer, "ПОКЕРНЫЙ ДВОР", Vector2(28, 16), Vector2(280, 30), 20, GOLD)
-	_label(ui_layer, "пять на пять · фигуры и карты", Vector2(30, 46), Vector2(280, 22), 11, TEXT_DIM)
+	_label(ui_layer, "сетевая партия · фигуры и карты", Vector2(30, 46), Vector2(280, 22), 11, TEXT_DIM)
 
 	_label(ui_layer, "ОБЩИЕ КАРТЫ", Vector2(30, 104), Vector2(160, 22), 12, TEXT_DIM)
-	_label(ui_layer, "РУКА ЧЁРНЫХ", Vector2(250, 35), Vector2(165, 24), 12, PLAYER_COLORS["black"], HORIZONTAL_ALIGNMENT_RIGHT)
-	_label(ui_layer, "РУКА БЕЛЫХ", Vector2(250, 514), Vector2(165, 24), 12, PLAYER_COLORS["white"], HORIZONTAL_ALIGNMENT_RIGHT)
+	opponent_info_label = _label(ui_layer, "СОПЕРНИК", Vector2(350, 31), Vector2(270, 24), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+	own_hand_label = _label(ui_layer, "ВАША РУКА", Vector2(250, 514), Vector2(165, 24), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 
-	black_hearts_label = _label(ui_layer, "♥ ♥", Vector2(584, 31), Vector2(110, 26), 18, HEART_COLOR)
-	white_hearts_label = _label(ui_layer, "♥ ♥", Vector2(584, 509), Vector2(110, 26), 18, HEART_COLOR)
+	opponent_hearts_label = _label(ui_layer, "", Vector2(628, 31), Vector2(78, 26), 18, HEART_COLOR)
+	own_hearts_label = _label(ui_layer, "", Vector2(584, 509), Vector2(110, 26), 18, HEART_COLOR)
 
 	_build_status_panel()
 	_build_rules_panel()
@@ -188,10 +234,7 @@ func _build_static_ui() -> void:
 	collect_button = _make_button(ui_layer, "ВЗЯТЬ КАРТУ", Vector2(28, 468), Vector2(154, 32))
 	collect_button.pressed.connect(_on_collect_pressed)
 
-	rotate_button = _make_button(ui_layer, "ПОВЕРНУТЬ", Vector2(28, 504), Vector2(154, 32))
-	rotate_button.pressed.connect(_on_rotate_pressed)
-
-	skip_button = _make_button(ui_layer, "ПРОПУСТИТЬ ХОД", Vector2(28, 540), Vector2(154, 30))
+	skip_button = _make_button(ui_layer, "ПРОПУСТИТЬ ХОД", Vector2(28, 506), Vector2(154, 32))
 	skip_button.pressed.connect(_on_skip_pressed)
 	skip_button.visible = false
 
@@ -207,10 +250,10 @@ func _build_status_panel() -> void:
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui_layer.add_child(panel)
 
-	turn_label = _label(panel, "ХОД: БЕЛЫЕ", Vector2(16, 10), Vector2(260, 30), 21, PLAYER_COLORS["white"])
+	turn_label = _label(panel, "НЕТ МАТЧА", Vector2(16, 10), Vector2(260, 30), 21, TEXT_MAIN)
 	table_label = _label(panel, "Общие карты: 0 / 5", Vector2(16, 44), Vector2(260, 22), 13, TEXT_MAIN)
-	deck_label = _label(panel, "В колоде: 23", Vector2(16, 66), Vector2(260, 22), 13, TEXT_DIM)
-	hint_label = _label(panel, "", Vector2(16, 94), Vector2(260, 46), 11, TEXT_DIM)
+	deck_label = _label(panel, "В колоде: 0", Vector2(16, 66), Vector2(260, 22), 13, TEXT_DIM)
+	hint_label = _label(panel, "Нажмите «Новая игра» для поиска соперника.", Vector2(16, 94), Vector2(260, 46), 11, TEXT_DIM)
 	hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 
@@ -225,18 +268,19 @@ func _build_rules_panel() -> void:
 	_label(panel, "ПРАВИЛА", Vector2(16, 10), Vector2(260, 24), 13, GOLD)
 	var rules := _label(
 		panel,
-		"Ходы по очереди.\n\n"
-		+ "Король и башня — на 1 клетку.\n"
-		+ "«Взять карту» — карта из-под\n"
-		+ "короля сразу уходит влево.\n\n"
+		"Фигура ходит на 1 клетку.\n"
+		+ "На картах: валет — конь,\n"
+		+ "дама — слон, король — ладья,\n"
+		+ "туз — ферзь.\n\n"
+		+ "«Взять карту» — сразу влево.\n"
 		+ "Стрелка башни защищает 3\n"
-		+ "клетки. «Повернуть» — ход.\n"
-		+ "Голубые — защита белых,\n"
-		+ "красные — защита чёрных.\n"
+		+ "клетки. ◀ ▶ — поворот.\n"
+		+ "Голубые — ваша защита,\n"
+		+ "красные — защита врага.\n"
 		+ "Вход на чужую защиту: −1 ♥.\n\n"
 		+ "У короля 2 ♥. Без жизней башня\n"
 		+ "становится королём с 2 ♥, потом\n"
-		+ "фигуры исчезают.\n\n"
+		+ "фигуры исчезают.\n"
 		+ "5 ячеек — вскрытие: 2 карты\n"
 		+ "руки + 5 общих.",
 		Vector2(16, 38),
@@ -259,112 +303,262 @@ func _make_full_layer(layer_name: String) -> Control:
 
 
 # ---------------------------------------------------------------------------
-# Игровое состояние
+# Сеть и состояние матча
 # ---------------------------------------------------------------------------
 
-func _start_game() -> void:
-	randomize()
-	deck = _build_deck()
-	deck.shuffle()
-
-	hands = {"white": [], "black": []}
-	hands["black"].append(deck.pop_back())
-	hands["white"].append(deck.pop_back())
-	hands["black"].append(deck.pop_back())
-	hands["white"].append(deck.pop_back())
-
-	board = []
-	for _i in range(BOARD_SIZE * BOARD_SIZE):
-		board.append(deck.pop_back())
-
-	community = [null, null, null, null, null]
-	# Белые — нижний ряд, чёрные — верхний. Вторая и четвёртая клетки.
-	pieces = {
-		"white_king": Vector2i(1, 4),
-		"white_castle": Vector2i(3, 4),
-		"black_king": Vector2i(1, 0),
-		"black_castle": Vector2i(3, 0),
-	}
-	king_hp = {"white": HP_MAX, "black": HP_MAX}
-	castle_directions = {"white_castle": "nw", "black_castle": "sw"}
-
-	current_player = "white"
-	selected_piece_id = ""
+func _start_matchmaking() -> void:
+	server_error = ""
+	pending_action = false
 	game_over = false
 	result = {}
-
+	my_side = ""
+	opponent_side = ""
+	_clear_game_view()
+	network_state = "connecting"
 	_render()
 
+	if socket != null:
+		var ready_state := socket.get_ready_state()
+		if ready_state == WebSocketPeer.STATE_OPEN:
+			_send_find_match()
+			return
+		if ready_state == WebSocketPeer.STATE_CONNECTING:
+			pending_find = true
+			return
+		socket.close()
+		socket = null
 
-func _build_deck() -> Array:
-	var cards: Array = []
-	for suit in SUITS:
-		for rank in range(2, 15):
-			var file_rank: String = RANK_FILE[rank]
-			var card_id := "%s_%s" % [suit, file_rank]
-			var texture: Texture2D = load("res://sprites/cards/%s.png" % card_id)
-			cards.append({
-				"id": card_id,
-				"suit": suit,
-				"rank": rank,
-				"texture": texture,
-			})
-	return cards
+	socket = WebSocketPeer.new()
+	pending_find = true
+	var connect_error := socket.connect_to_url(server_url)
+	if connect_error != OK:
+		socket = null
+		pending_find = false
+		network_state = "error"
+		server_error = "Не удалось подключиться к серверу."
+		_render()
 
 
-func _advance_turn() -> void:
-	if _all_slots_filled():
-		_finish_game()
+func _send_find_match() -> void:
+	if socket == null or socket.get_ready_state() != WebSocketPeer.STATE_OPEN:
+		pending_find = true
 		return
 
-	var next_player := _other_player(current_player)
-	selected_piece_id = ""
-
-	if not _player_has_pieces(next_player):
-		if not _player_has_pieces(current_player):
-			_finish_game()
-			return
+	pending_find = false
+	var send_error := socket.send_text(JSON.stringify({"type": "find_match"}))
+	if send_error != OK:
+		network_state = "error"
+		server_error = "Не удалось отправить запрос поиска."
 		_render()
 		return
 
-	current_player = next_player
+	network_state = "searching"
 	_render()
 
 
-func _finish_game() -> void:
-	game_over = true
-	selected_piece_id = ""
+func _cancel_search() -> void:
+	pending_find = false
+	pending_action = false
+	if socket != null:
+		if socket.get_ready_state() == WebSocketPeer.STATE_OPEN:
+			_send_json({"type": "cancel_search"})
+		else:
+			socket.close()
+			socket = null
+	network_state = "idle"
+	my_side = ""
+	opponent_side = ""
+	_clear_game_view()
+	_render()
 
-	var white_cards: Array = hands["white"].duplicate()
-	var black_cards: Array = hands["black"].duplicate()
-	for card in community:
-		if card != null:
-			white_cards.append(card)
-			black_cards.append(card)
 
-	var white_hand := Poker.best_hand(white_cards)
-	var black_hand := Poker.best_hand(black_cards)
-	var comparison := Poker.compare_scores(white_hand["score"], black_hand["score"])
-	var winner := "white" if comparison > 0 else ("black" if comparison < 0 else "draw")
+func _poll_network() -> void:
+	if socket == null:
+		return
 
-	var white_name := String(white_hand["name"])
-	var black_name := String(black_hand["name"])
-	if winner == "white" and Poker.is_decided_by_kicker(white_hand["score"], black_hand["score"]):
-		white_name += "+Старшая карта"
-	elif winner == "black" and Poker.is_decided_by_kicker(black_hand["score"], white_hand["score"]):
-		black_name += "+Старшая карта"
+	socket.poll()
+	var ready_state := socket.get_ready_state()
 
-	white_hand["display_name"] = white_name
-	black_hand["display_name"] = black_name
+	if ready_state == WebSocketPeer.STATE_OPEN:
+		while socket.get_available_packet_count() > 0:
+			var packet := socket.get_packet()
+			if socket.was_string_packet():
+				_handle_server_text(packet.get_string_from_utf8())
+		if pending_find:
+			_send_find_match()
+	elif ready_state == WebSocketPeer.STATE_CLOSED:
+		if network_state != "idle" and network_state != "error":
+			network_state = "error"
+			server_error = "Соединение с сервером потеряно."
+			pending_action = false
+			pending_find = false
+			_render()
+		socket = null
 
-	result = {
-		"winner": winner,
-		"winner_name": white_name if winner == "white" else (black_name if winner == "black" else ""),
-		"white": white_hand,
-		"black": black_hand,
+
+func _handle_server_text(text: String) -> void:
+	var parsed = JSON.parse_string(text)
+	if not parsed is Dictionary:
+		return
+
+	var message: Dictionary = parsed
+	var message_type := String(message.get("type", ""))
+	match message_type:
+		"hello", "pong":
+			pass
+		"searching":
+			network_state = "searching"
+			pending_action = false
+			_render()
+		"match_found", "state":
+			var state_value = message.get("state")
+			if state_value is Dictionary:
+				_apply_server_state(state_value)
+				network_state = "playing"
+				pending_action = false
+				server_error = ""
+				_render()
+		"error":
+			server_error = String(message.get("message", "Ошибка сервера."))
+			pending_action = false
+			if network_state != "playing":
+				network_state = "error"
+			_render()
+		"opponent_left":
+			network_state = "opponent_left"
+			pending_action = false
+			selected_piece_id = ""
+			_render()
+
+
+func _apply_server_state(state: Dictionary) -> void:
+	my_side = String(state.get("you", ""))
+	opponent_side = String(state.get("opponent", _other_player(my_side)))
+
+	var board_payload = state.get("board", [])
+	board = []
+	if board_payload is Array:
+		for card_payload in board_payload:
+			board.append(_card_from_network(card_payload))
+	while board.size() < BOARD_SIZE * BOARD_SIZE:
+		board.append(null)
+
+	var community_payload = state.get("community", [])
+	community = []
+	if community_payload is Array:
+		for card_payload in community_payload:
+			community.append(_card_from_network(card_payload))
+	while community.size() < 5:
+		community.append(null)
+
+	pieces = {}
+	var pieces_payload = state.get("pieces", {})
+	if pieces_payload is Dictionary:
+		for piece_id in pieces_payload.keys():
+			var cell = pieces_payload[piece_id]
+			if cell is Array and cell.size() >= 2:
+				pieces[String(piece_id)] = Vector2i(int(cell[0]), int(cell[1]))
+
+	castle_directions = {}
+	var directions_payload = state.get("castle_directions", {})
+	if directions_payload is Dictionary:
+		for castle_id in directions_payload.keys():
+			castle_directions[String(castle_id)] = String(directions_payload[castle_id])
+
+	var hp_payload = state.get("hp", {})
+	king_hp = {
+		"white": int(hp_payload.get("white", 0)) if hp_payload is Dictionary else 0,
+		"black": int(hp_payload.get("black", 0)) if hp_payload is Dictionary else 0,
 	}
 
+	hands = {"white": [], "black": []}
+	var hand_payload = state.get("hand", [])
+	if my_side != "" and hand_payload is Array:
+		for card_payload in hand_payload:
+			hands[my_side].append(_card_from_network(card_payload))
+
+	current_player = String(state.get("current_player", ""))
+	deck_count = int(state.get("deck_count", 0))
+	game_over = bool(state.get("game_over", false))
+	var result_value = state.get("result")
+	result = result_value if result_value is Dictionary else {}
+	selected_piece_id = ""
+
+
+func _card_from_network(payload):
+	if payload == null or not payload is Dictionary:
+		return null
+
+	var card_id := String(payload.get("id", ""))
+	var rank := int(payload.get("rank", 0))
+	var suit := String(payload.get("suit", ""))
+	if card_id.is_empty():
+		return null
+
+	return {
+		"id": card_id,
+		"rank": rank,
+		"suit": suit,
+		"texture": _texture_for_card(card_id),
+	}
+
+
+func _texture_for_card(card_id: String) -> Texture2D:
+	if not card_texture_cache.has(card_id):
+		card_texture_cache[card_id] = load("res://sprites/cards/%s.png" % card_id)
+	return card_texture_cache[card_id]
+
+
+func _clear_game_view() -> void:
+	board = []
+	for _i in range(BOARD_SIZE * BOARD_SIZE):
+		board.append(null)
+	community = [null, null, null, null, null]
+	hands = {"white": [], "black": []}
+	pieces = {}
+	king_hp = {"white": 0, "black": 0}
+	castle_directions = {}
+	current_player = ""
+	selected_piece_id = ""
+	game_over = false
+	result = {}
+	deck_count = 0
+
+
+func _send_json(payload: Dictionary) -> bool:
+	if socket == null or socket.get_ready_state() != WebSocketPeer.STATE_OPEN:
+		return false
+	return socket.send_text(JSON.stringify(payload)) == OK
+
+
+func _send_action(action: String, extra: Dictionary = {}) -> void:
+	if not _can_interact():
+		return
+
+	var payload := {"type": "action", "action": action}
+	for key in extra.keys():
+		payload[key] = extra[key]
+
+	if not _send_json(payload):
+		network_state = "error"
+		server_error = "Соединение с сервером потеряно."
+		_render()
+		return
+
+	pending_action = true
+	selected_piece_id = ""
+	server_error = ""
 	_render()
+
+
+func _can_interact() -> bool:
+	return (
+		network_state == "playing"
+		and not game_over
+		and not pending_action
+		and my_side != ""
+		and current_player == my_side
+	)
 
 
 # ---------------------------------------------------------------------------
@@ -372,88 +566,53 @@ func _finish_game() -> void:
 # ---------------------------------------------------------------------------
 
 func _on_piece_pressed(piece_id: String) -> void:
-	if game_over:
+	if not _can_interact():
 		return
-	if not piece_id.begins_with(current_player + "_"):
+	if not piece_id.begins_with(my_side + "_"):
 		return
 
+	server_error = ""
 	selected_piece_id = "" if selected_piece_id == piece_id else piece_id
 	_render()
 
 
 func _on_board_cell_pressed(cell: Vector2i) -> void:
-	if game_over or selected_piece_id.is_empty():
+	if not _can_interact() or selected_piece_id.is_empty():
 		return
 	if not _is_move_target(cell):
 		return
 
-	var moving_piece := selected_piece_id
-	var takes_damage := _protected_cells(_other_player(current_player)).has(cell)
-	pieces[moving_piece] = cell
-	selected_piece_id = ""
-
-	if takes_damage:
-		_apply_damage(current_player)
-
-	_advance_turn()
+	_send_action("move", {
+		"piece": selected_piece_id,
+		"to": [cell.x, cell.y],
+	})
 
 
-func _on_rotate_pressed() -> void:
-	if game_over:
+func _rotate_castle(step: int) -> void:
+	if not _can_interact():
 		return
 
-	var castle_id := current_player + "_castle"
+	var castle_id := my_side + "_castle"
 	if selected_piece_id != castle_id or not pieces.has(castle_id):
 		return
 
-	var current_direction := String(castle_directions.get(castle_id, "nw"))
-	var direction_index := CASTLE_DIRECTION_ORDER.find(current_direction)
-	if direction_index < 0:
-		direction_index = CASTLE_DIRECTION_ORDER.size() - 1
-	castle_directions[castle_id] = CASTLE_DIRECTION_ORDER[(direction_index + 1) % CASTLE_DIRECTION_ORDER.size()]
-	selected_piece_id = ""
-	_advance_turn()
+	_send_action("rotate", {"step": step})
 
 
 func _on_collect_pressed() -> void:
-	if game_over or not _can_collect_for(current_player):
+	if not _can_interact() or not _can_collect_for(my_side):
 		return
-
-	var slot_index := -1
-	for i in range(community.size()):
-		if community[i] == null:
-			slot_index = i
-			break
-	if slot_index < 0:
-		return
-
-	var king_cell: Vector2i = pieces[current_player + "_king"]
-	var king_index := _cell_index(king_cell)
-	if board[king_index] == null:
-		return
-
-	community[slot_index] = board[king_index]
-	board[king_index] = null
-	selected_piece_id = ""
-	_advance_turn()
+	_send_action("collect")
 
 
 func _on_skip_pressed() -> void:
-	if game_over or _has_any_action(current_player):
+	if not _can_interact() or _has_any_action(my_side):
 		return
-
-	var next_player := _other_player(current_player)
-	if not _player_has_pieces(next_player):
-		_finish_game()
-		return
-
-	current_player = next_player
-	selected_piece_id = ""
-	_render()
+	_send_action("skip")
 
 
 func _on_new_game_pressed() -> void:
-	_start_game()
+	_start_matchmaking()
 
 
 func _can_collect_for(player: String) -> bool:
@@ -485,15 +644,70 @@ func _has_any_action(player: String) -> bool:
 	for piece_id in [player + "_king", player + "_castle"]:
 		if not pieces.has(piece_id):
 			continue
-		var cell: Vector2i = pieces[piece_id]
-		for dy in range(-1, 2):
-			for dx in range(-1, 2):
-				if dx == 0 and dy == 0:
-					continue
-				var target := cell + Vector2i(dx, dy)
-				if _in_bounds(target) and not _is_occupied(target, piece_id):
-					return true
+		if not _movement_targets(piece_id).is_empty():
+			return true
 	return false
+
+
+func _card_under_piece(piece_id: String):
+	if not pieces.has(piece_id):
+		return null
+	var cell: Vector2i = pieces[piece_id]
+	return board[_cell_index(cell)]
+
+
+func _movement_mode(piece_id: String) -> String:
+	var card = _card_under_piece(piece_id)
+	if card == null:
+		return "adjacent"
+
+	match int(card["rank"]):
+		11:
+			return "knight"
+		12:
+			return "bishop"
+		13:
+			return "rook"
+		14:
+			return "queen"
+		_:
+			return "adjacent"
+
+
+func _movement_targets(piece_id: String) -> Array[Vector2i]:
+	var targets: Array[Vector2i] = []
+	if not pieces.has(piece_id):
+		return targets
+
+	var origin: Vector2i = pieces[piece_id]
+	var mode := _movement_mode(piece_id)
+	match mode:
+		"knight":
+			for offset in KNIGHT_OFFSETS:
+				var target: Vector2i = origin + offset
+				if _in_bounds(target) and not _is_occupied(target, piece_id):
+					targets.append(target)
+		"bishop", "rook", "queen":
+			var directions: Array = BISHOP_DIRECTIONS
+			if mode == "rook":
+				directions = ROOK_DIRECTIONS
+			elif mode == "queen":
+				directions = QUEEN_DIRECTIONS
+
+			for direction in directions:
+				var target: Vector2i = origin + direction
+				while _in_bounds(target):
+					if _is_occupied(target, piece_id):
+						break
+					targets.append(target)
+					target += direction
+		_:
+			for offset in ADJACENT_OFFSETS:
+				var target: Vector2i = origin + offset
+				if _in_bounds(target) and not _is_occupied(target, piece_id):
+					targets.append(target)
+
+	return targets
 
 
 func _player_has_pieces(player: String) -> bool:
@@ -524,40 +738,10 @@ func _protected_cells(player: String) -> Array[Vector2i]:
 	return result
 
 
-func _apply_damage(player: String) -> void:
-	var king_id := player + "_king"
-	if not pieces.has(king_id):
-		return
-
-	king_hp[player] = maxi(0, int(king_hp.get(player, HP_MAX)) - 1)
-	if int(king_hp[player]) > 0:
-		return
-
-	# Король потерял все жизни. Башня занимает его место и становится королём.
-	selected_piece_id = ""
-	var castle_id := player + "_castle"
-	pieces.erase(king_id)
-	if pieces.has(castle_id):
-		var castle_cell: Vector2i = pieces[castle_id]
-		pieces.erase(castle_id)
-		pieces[king_id] = castle_cell
-		castle_directions.erase(castle_id)
-		king_hp[player] = HP_MAX
-	else:
-		king_hp[player] = 0
-
-
 func _is_move_target(cell: Vector2i) -> bool:
 	if selected_piece_id.is_empty() or not pieces.has(selected_piece_id):
 		return false
-
-	var from: Vector2i = pieces[selected_piece_id]
-	if cell == from:
-		return false
-	var delta := cell - from
-	if maxi(absi(delta.x), absi(delta.y)) != 1:
-		return false
-	return not _is_occupied(cell, selected_piece_id)
+	return _movement_targets(selected_piece_id).has(cell)
 
 
 func _is_occupied(cell: Vector2i, except_piece_id := "") -> bool:
@@ -575,6 +759,27 @@ func _in_bounds(cell: Vector2i) -> bool:
 
 func _cell_index(cell: Vector2i) -> int:
 	return cell.y * BOARD_SIZE + cell.x
+
+
+func _display_cell(cell: Vector2i) -> Vector2i:
+	if my_side == "black":
+		return Vector2i(BOARD_SIZE - 1 - cell.x, BOARD_SIZE - 1 - cell.y)
+	return cell
+
+
+func _board_cell_center(cell: Vector2i) -> Vector2:
+	var shown := _display_cell(cell)
+	return BOARD_RECT.position + Vector2(
+		(shown.x + 0.5) * BOARD_CELL,
+		(shown.y + 0.5) * BOARD_CELL
+	)
+
+
+func _display_direction_vector(direction_key: String) -> Vector2:
+	var direction: Vector2 = CASTLE_DIRECTION_VECTORS.get(direction_key, CASTLE_DIRECTION_VECTORS["nw"])
+	if my_side == "black":
+		return -direction
+	return direction
 
 
 func _all_slots_filled() -> bool:
@@ -601,11 +806,14 @@ func _render_board() -> void:
 	_clear(board_layer)
 	var white_protected := _protected_cells("white")
 	var black_protected := _protected_cells("black")
+	var own_protected := black_protected if my_side == "black" else white_protected
+	var enemy_protected := white_protected if my_side == "black" else black_protected
 
 	for y in range(BOARD_SIZE):
 		for x in range(BOARD_SIZE):
 			var cell := Vector2i(x, y)
-			var cell_pos := BOARD_RECT.position + Vector2(x * BOARD_CELL, y * BOARD_CELL)
+			var shown_cell := _display_cell(cell)
+			var cell_pos := BOARD_RECT.position + Vector2(shown_cell.x * BOARD_CELL, shown_cell.y * BOARD_CELL)
 			var cell_size := Vector2(BOARD_CELL, BOARD_CELL)
 			var holder := Control.new()
 			holder.position = cell_pos
@@ -637,15 +845,15 @@ func _render_board() -> void:
 				var empty_label := _label(holder, "·", Vector2.ZERO, card_size, 18, Color(0.85, 0.88, 0.75, 0.30), HORIZONTAL_ALIGNMENT_CENTER)
 				empty_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 
-			var white_here := white_protected.has(cell)
-			var black_here := black_protected.has(cell)
-			if white_here or black_here:
+			var own_here := own_protected.has(cell)
+			var enemy_here := enemy_protected.has(cell)
+			if own_here or enemy_here:
 				var protection := ColorRect.new()
 				protection.position = Vector2(inset, inset)
 				protection.size = card_size
-				if white_here and black_here:
+				if own_here and enemy_here:
 					protection.color = PROTECTED_BOTH
-				elif white_here:
+				elif own_here:
 					protection.color = PROTECTED_BLUE
 				else:
 					protection.color = PROTECTED_RED
@@ -711,8 +919,8 @@ func _render_slots() -> void:
 func _render_hands() -> void:
 	_clear(hands_layer)
 
-	_draw_hand(hands["black"], Vector2(HAND_X, HAND_TOP_Y))
-	_draw_hand(hands["white"], Vector2(HAND_X, HAND_BOTTOM_Y))
+	if my_side != "":
+		_draw_hand(hands.get(my_side, []), Vector2(HAND_X, HAND_BOTTOM_Y))
 
 
 func _draw_hand(cards: Array, origin: Vector2) -> void:
@@ -741,10 +949,7 @@ func _render_pieces() -> void:
 	var piece_size := Vector2(30, 47)
 	for piece_id in pieces.keys():
 		var cell: Vector2i = pieces[piece_id]
-		var center := BOARD_RECT.position + Vector2(
-			(cell.x + 0.5) * BOARD_CELL,
-			(cell.y + 0.5) * BOARD_CELL
-		)
+		var center := _board_cell_center(cell)
 		var position := center - piece_size * 0.5 + Vector2(0, -2)
 
 		if piece_id == selected_piece_id:
@@ -785,6 +990,38 @@ func _render_pieces() -> void:
 		if String(piece_id).ends_with("_castle"):
 			_draw_castle_arrow(String(piece_id))
 
+	var selected_castle := my_side + "_castle"
+	if _can_interact() and selected_piece_id == selected_castle and pieces.has(selected_castle):
+		_draw_rotate_controls(selected_castle)
+
+
+func _draw_rotate_controls(castle_id: String) -> void:
+	var cell: Vector2i = pieces[castle_id]
+	var center := _board_cell_center(cell)
+	var button_size := Vector2(20, 20)
+	var top := center.y - button_size.y * 0.5
+	_add_rotate_button("◀", Vector2(center.x - 29.0, top), -1, "Повернуть влево")
+	_add_rotate_button("▶", Vector2(center.x + 9.0, top), 1, "Повернуть вправо")
+
+
+func _add_rotate_button(text: String, position: Vector2, step: int, tooltip: String) -> void:
+	var button := Button.new()
+	button.text = text
+	button.position = position
+	button.size = Vector2(20, 20)
+	button.focus_mode = Control.FOCUS_NONE
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	button.tooltip_text = tooltip
+	button.add_theme_font_size_override("font_size", 10)
+	button.add_theme_color_override("font_color", Color(1.0, 0.97, 0.82))
+	button.add_theme_color_override("font_hover_color", Color(1.0, 1.0, 1.0))
+	button.add_theme_color_override("font_pressed_color", Color(0.85, 0.80, 0.62))
+	button.add_theme_stylebox_override("normal", _style_box(Color(0.025, 0.07, 0.05, 0.96), GOLD, 1, 10))
+	button.add_theme_stylebox_override("hover", _style_box(Color(0.09, 0.22, 0.14, 0.98), Color(1.0, 0.86, 0.48), 1, 10))
+	button.add_theme_stylebox_override("pressed", _style_box(Color(0.04, 0.11, 0.072, 0.98), Color(0.80, 0.68, 0.34), 1, 10))
+	button.pressed.connect(_rotate_castle.bind(step))
+	pieces_layer.add_child(button)
+
 
 func _draw_castle_arrow(piece_id: String) -> void:
 	if not pieces.has(piece_id) or not castle_directions.has(piece_id):
@@ -793,13 +1030,10 @@ func _draw_castle_arrow(piece_id: String) -> void:
 	var direction_key := String(castle_directions[piece_id])
 	if not CASTLE_DIRECTION_VECTORS.has(direction_key):
 		direction_key = "nw"
-	var direction: Vector2 = CASTLE_DIRECTION_VECTORS[direction_key]
+	var direction := _display_direction_vector(direction_key)
 	var perpendicular := Vector2(-direction.y, direction.x)
 	var cell: Vector2i = pieces[piece_id]
-	var center := BOARD_RECT.position + Vector2(
-		(cell.x + 0.5) * BOARD_CELL,
-		(cell.y + 0.5) * BOARD_CELL
-	)
+	var center := _board_cell_center(cell)
 
 	var tail := center - direction * 2.0
 	var tip := center + direction * 17.0
@@ -841,7 +1075,7 @@ func _draw_castle_arrow(piece_id: String) -> void:
 
 
 func _can_select(piece_id: String) -> bool:
-	return not game_over and piece_id.begins_with(current_player + "_")
+	return _can_interact() and my_side != "" and piece_id.begins_with(my_side + "_")
 
 
 # ---------------------------------------------------------------------------
@@ -850,9 +1084,58 @@ func _can_select(piece_id: String) -> bool:
 
 func _render_overlay() -> void:
 	_clear(overlay_layer)
-	if not game_over or result.is_empty():
+
+	if network_state in ["connecting", "searching", "error", "opponent_left"]:
+		_draw_network_overlay()
 		return
 
+	if game_over and not result.is_empty():
+		_draw_game_over_overlay()
+
+
+func _draw_network_overlay() -> void:
+	var dim := ColorRect.new()
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.005, 0.012, 0.008, 0.74)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	overlay_layer.add_child(dim)
+
+	var panel := Panel.new()
+	panel.position = Vector2(242, 158)
+	panel.size = Vector2(540, 260)
+	panel.add_theme_stylebox_override("panel", _style_box(Color(0.025, 0.070, 0.048, 0.98), PANEL_BORDER, 2, 14))
+	overlay_layer.add_child(panel)
+
+	var title := "ПОДКЛЮЧЕНИЕ"
+	var body := "Подключаемся к серверу..."
+	match network_state:
+		"searching":
+			title = "ПОИСК СОПЕРНИКА"
+			body = "Ожидание второго игрока..."
+		"error":
+			title = "ОШИБКА"
+			body = server_error if not server_error.is_empty() else "Не удалось выполнить запрос."
+		"opponent_left":
+			title = "СОПЕРНИК ВЫШЕЛ"
+			body = "Матч завершён. Можно искать нового соперника."
+
+	_label(panel, title, Vector2(0, 34), Vector2(540, 34), 24, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	var body_label := _label(panel, body, Vector2(40, 94), Vector2(460, 80), 14, TEXT_MAIN, HORIZONTAL_ALIGNMENT_CENTER)
+	body_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+
+	var button := _make_button(
+		panel,
+		"ОТМЕНА" if network_state in ["connecting", "searching"] else "НОВАЯ ИГРА",
+		Vector2(175, 196),
+		Vector2(190, 38)
+	)
+	if network_state in ["connecting", "searching"]:
+		button.pressed.connect(_cancel_search)
+	else:
+		button.pressed.connect(_start_matchmaking)
+
+
+func _draw_game_over_overlay() -> void:
 	var dim := ColorRect.new()
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	dim.color = Color(0.005, 0.012, 0.008, 0.74)
@@ -867,24 +1150,44 @@ func _render_overlay() -> void:
 
 	_label(panel, "ИГРА ОКОНЧЕНА", Vector2(0, 18), Vector2(660, 36), 28, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
 
+	var winner := String(result.get("winner", "draw"))
 	var winner_text := "НИЧЬЯ"
 	var winner_color := GOLD
-	if result["winner"] != "draw":
-		winner_text = "ПОБЕДА: " + PLAYER_NAMES[result["winner"]]
-		winner_color = PLAYER_COLORS[result["winner"]]
+	if winner == my_side:
+		winner_text = "ПОБЕДА"
+		winner_color = PLAYER_COLORS[my_side]
+	elif winner != "draw":
+		winner_text = "ПОРАЖЕНИЕ"
+		winner_color = PLAYER_COLORS[winner]
 	_label(panel, winner_text, Vector2(0, 54), Vector2(660, 34), 23, winner_color, HORIZONTAL_ALIGNMENT_CENTER)
 
 	var winning_line := "Комбинации обоих игроков равны"
-	if result["winner"] != "draw":
-		winning_line = "Победная комбинация: " + String(result["winner_name"])
+	if winner != "draw":
+		winning_line = "Победная комбинация: " + String(result.get("winner_name", ""))
 	_label(panel, winning_line, Vector2(0, 92), Vector2(660, 26), 16, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
 
-	_draw_result_column(panel, Rect2(30, 126, 290, 150), "БЕЛЫЕ", result["white"], "white")
-	_draw_result_column(panel, Rect2(340, 126, 290, 150), "ЧЁРНЫЕ", result["black"], "black")
+	_draw_result_column(
+		panel,
+		Rect2(30, 126, 290, 150),
+		"ВЫ · " + PLAYER_NAMES.get(my_side, ""),
+		my_side,
+		String(result.get("your_display_name", "—")),
+		result.get("your_cards", []),
+		false
+	)
+	_draw_result_column(
+		panel,
+		Rect2(340, 126, 290, 150),
+		"СОПЕРНИК · " + PLAYER_NAMES.get(opponent_side, ""),
+		opponent_side,
+		String(result.get("opponent_display_name", "—")),
+		[],
+		true
+	)
 
 	_label(
 		panel,
-		"Показаны только карты, образующие комбинацию",
+		"У соперника показывается только название комбинации",
 		Vector2(0, 284),
 		Vector2(660, 20),
 		11,
@@ -896,71 +1199,135 @@ func _render_overlay() -> void:
 	button.pressed.connect(_on_new_game_pressed)
 
 
-func _draw_result_column(parent: Control, rect: Rect2, title: String, hand: Dictionary, player: String) -> void:
+func _draw_result_column(
+	parent: Control,
+	rect: Rect2,
+	title: String,
+	player: String,
+	display_name: String,
+	cards: Array,
+	hide_cards: bool
+) -> void:
 	var panel := Panel.new()
 	panel.position = rect.position
 	panel.size = rect.size
 	panel.add_theme_stylebox_override("panel", _style_box(Color(0.035, 0.10, 0.068, 0.92), Color(0.50, 0.44, 0.26, 0.50), 1, 8))
 	parent.add_child(panel)
 
-	_label(panel, title, Vector2(12, 8), Vector2(266, 24), 14, PLAYER_COLORS[player])
-	_label(panel, String(hand.get("display_name", hand["name"])), Vector2(12, 36), Vector2(266, 28), 19, TEXT_MAIN)
-	var combination_cards := Poker.combination_cards(hand["cards"], hand["score"])
-	var cards_text := _cards_text(combination_cards)
+	_label(panel, title, Vector2(12, 8), Vector2(266, 24), 14, PLAYER_COLORS.get(player, TEXT_MAIN))
+	_label(panel, display_name, Vector2(12, 36), Vector2(266, 28), 19, TEXT_MAIN)
+
+	var cards_text := "Карты скрыты" if hide_cards else _cards_text(cards)
 	var description := _label(panel, cards_text, Vector2(12, 70), Vector2(266, 70), 12, TEXT_DIM)
 	description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 
 func _update_status() -> void:
 	_update_hearts()
+	_update_player_labels()
 
-	if game_over:
-		if result["winner"] == "draw":
-			turn_label.text = "НИЧЬЯ"
+	match network_state:
+		"idle":
+			turn_label.text = "НЕТ МАТЧА"
+			turn_label.add_theme_color_override("font_color", TEXT_MAIN)
+			hint_label.text = "Нажмите «Новая игра» для поиска соперника."
+		"connecting":
+			turn_label.text = "ПОДКЛЮЧЕНИЕ"
 			turn_label.add_theme_color_override("font_color", GOLD)
-			hint_label.text = "Комбинации обоих игроков равны."
-		else:
-			turn_label.text = "ПОБЕДА: " + PLAYER_NAMES[result["winner"]]
-			turn_label.add_theme_color_override("font_color", PLAYER_COLORS[result["winner"]])
-			hint_label.text = "Победная комбинация: " + String(result["winner_name"]) + "."
-	else:
-		turn_label.text = "ХОД: " + PLAYER_NAMES[current_player]
-		turn_label.add_theme_color_override("font_color", PLAYER_COLORS[current_player])
+			hint_label.text = "Соединяемся с сервером..."
+		"searching":
+			turn_label.text = "ПОИСК СОПЕРНИКА"
+			turn_label.add_theme_color_override("font_color", GOLD)
+			hint_label.text = "Ожидание второго игрока..."
+		"error":
+			turn_label.text = "ОШИБКА"
+			turn_label.add_theme_color_override("font_color", Color(1.0, 0.45, 0.40))
+			hint_label.text = server_error
+		"opponent_left":
+			turn_label.text = "СОПЕРНИК ВЫШЕЛ"
+			turn_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.40))
+			hint_label.text = "Нажмите «Новая игра», чтобы искать нового соперника."
+		"playing":
+			if game_over:
+				turn_label.text = "ИГРА ОКОНЧЕНА"
+				turn_label.add_theme_color_override("font_color", GOLD)
+				if String(result.get("winner", "draw")) == "draw":
+					hint_label.text = "Комбинации обоих игроков равны."
+				else:
+					hint_label.text = "Победная комбинация: " + String(result.get("winner_name", "")) + "."
+			else:
+				if current_player == my_side:
+					turn_label.text = "ВАШ ХОД"
+					turn_label.add_theme_color_override("font_color", PLAYER_COLORS[my_side])
+				else:
+					turn_label.text = "ХОД СОПЕРНИКА"
+					turn_label.add_theme_color_override("font_color", PLAYER_COLORS.get(opponent_side, TEXT_MAIN))
 
-		var castle_id := current_player + "_castle"
-		if selected_piece_id == castle_id and pieces.has(castle_id):
-			hint_label.text = "Клетка — ход, «Повернуть» — поворот стрелки на 90°."
-		elif not selected_piece_id.is_empty():
-			hint_label.text = "Выберите соседнюю клетку для хода."
-		elif not _has_any_action(current_player):
-			hint_label.text = "Нет доступных ходов — пропустите ход."
-		elif not _player_has_pieces(_other_player(current_player)):
-			hint_label.text = "Фигуры соперника потеряны. Заполните 5 общих карт."
-		else:
-			hint_label.text = "Выберите своего короля или башню, либо возьмите карту."
+				if not server_error.is_empty():
+					hint_label.text = server_error
+				elif pending_action:
+					hint_label.text = "Ход отправлен. Ожидаем ответ сервера..."
+				elif current_player != my_side:
+					hint_label.text = "Ожидайте хода соперника."
+				else:
+					var castle_id := my_side + "_castle"
+					if selected_piece_id == castle_id and pieces.has(castle_id):
+						hint_label.text = _movement_hint(selected_piece_id) + " Кнопки ◀ ▶ — поворот."
+					elif not selected_piece_id.is_empty():
+						hint_label.text = _movement_hint(selected_piece_id)
+					elif not _has_any_action(my_side):
+						hint_label.text = "Нет доступных ходов — пропустите ход."
+					elif not _player_has_pieces(opponent_side):
+						hint_label.text = "Фигуры соперника потеряны. Заполните 5 общих карт."
+					else:
+						hint_label.text = "Выберите своего короля или башню, либо возьмите карту."
 
 	var filled := 0
 	for card in community:
 		if card != null:
 			filled += 1
 	table_label.text = "Общие карты: %d / 5" % filled
-	deck_label.text = "Осталось в колоде: %d" % deck.size()
+	deck_label.text = "В колоде: %d" % deck_count
 
-	collect_button.text = "ВЗЯТЬ КАРТУ"
-	collect_button.disabled = game_over or not _can_collect_for(current_player)
+	collect_button.disabled = not _can_interact() or not _can_collect_for(my_side)
+	skip_button.visible = _can_interact() and not _has_any_action(my_side)
 
-	var current_castle := current_player + "_castle"
-	rotate_button.disabled = game_over or selected_piece_id != current_castle or not pieces.has(current_castle)
-	skip_button.visible = not game_over and not _has_any_action(current_player)
+
+func _update_player_labels() -> void:
+	if my_side.is_empty():
+		own_hand_label.text = "ВАША РУКА"
+		opponent_info_label.text = "СОПЕРНИК"
+		own_hand_label.add_theme_color_override("font_color", TEXT_DIM)
+		opponent_info_label.add_theme_color_override("font_color", TEXT_DIM)
+		return
+
+	own_hand_label.text = "ВАША РУКА · " + PLAYER_NAMES[my_side]
+	opponent_info_label.text = "СОПЕРНИК · " + PLAYER_NAMES.get(opponent_side, "")
+	own_hand_label.add_theme_color_override("font_color", PLAYER_COLORS[my_side])
+	opponent_info_label.add_theme_color_override("font_color", PLAYER_COLORS.get(opponent_side, TEXT_DIM))
+
+
+func _movement_hint(piece_id: String) -> String:
+	match _movement_mode(piece_id):
+		"knight":
+			return "Валет: ход коня. Выберите клетку."
+		"bishop":
+			return "Дама: ход слона. Выберите клетку."
+		"rook":
+			return "Король: ход ладьи. Выберите клетку."
+		"queen":
+			return "Туз: ход ферзя. Выберите клетку."
+		_:
+			return "Выберите соседнюю клетку для хода."
 
 
 func _update_hearts() -> void:
-	white_hearts_label.text = _hearts_text("white")
-	black_hearts_label.text = _hearts_text("black")
+	own_hearts_label.text = _hearts_text(my_side)
+	opponent_hearts_label.text = _hearts_text(opponent_side)
 
 
 func _hearts_text(player: String) -> String:
-	if not pieces.has(player + "_king"):
+	if player.is_empty() or not pieces.has(player + "_king"):
 		return ""
 	var count := int(king_hp.get(player, 0))
 	var text := ""
