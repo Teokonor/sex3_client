@@ -4,6 +4,7 @@ extends Control
 ## Состояние матча приходит с FastAPI-сервера; клиент отправляет только команды ходов.
 
 const DEFAULT_SERVER_URL := "ws://176.53.245.145:3322/ws"
+const EMPTY_FIELD_TEXTURE := preload("res://sprites/cards/m_0.png")
 
 const SUITS := ["c", "d", "h", "s"]
 const RANK_FILE := {
@@ -143,6 +144,7 @@ var server_error := ""
 var socket: WebSocketPeer = null
 var pending_find := false
 var pending_action := false
+var confirm_exit := false
 var server_url := DEFAULT_SERVER_URL
 var card_texture_cache: Dictionary = {}
 
@@ -159,6 +161,7 @@ var deck_label: Label
 var hint_label: Label
 var collect_button: Button
 var skip_button: Button
+var action_button: Button
 var own_hand_label: Label
 var opponent_info_label: Label
 var own_hearts_label: Label
@@ -222,10 +225,10 @@ func _build_static_ui() -> void:
 	_label(ui_layer, "сетевая партия · фигуры и карты", Vector2(30, 46), Vector2(280, 22), 11, TEXT_DIM)
 
 	_label(ui_layer, "ОБЩИЕ КАРТЫ", Vector2(30, 104), Vector2(160, 22), 12, TEXT_DIM)
-	opponent_info_label = _label(ui_layer, "СОПЕРНИК", Vector2(350, 31), Vector2(270, 24), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+	opponent_info_label = _label(ui_layer, "СОПЕРНИК", Vector2(250, 31), Vector2(165, 24), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 	own_hand_label = _label(ui_layer, "ВАША РУКА", Vector2(250, 514), Vector2(165, 24), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 
-	opponent_hearts_label = _label(ui_layer, "", Vector2(628, 31), Vector2(78, 26), 18, HEART_COLOR)
+	opponent_hearts_label = _label(ui_layer, "", Vector2(584, 31), Vector2(110, 26), 18, HEART_COLOR)
 	own_hearts_label = _label(ui_layer, "", Vector2(584, 509), Vector2(110, 26), 18, HEART_COLOR)
 
 	_build_status_panel()
@@ -238,8 +241,8 @@ func _build_static_ui() -> void:
 	skip_button.pressed.connect(_on_skip_pressed)
 	skip_button.visible = false
 
-	var new_game_button := _make_button(ui_layer, "НОВАЯ ИГРА", Vector2(710, 528), Vector2(292, 36))
-	new_game_button.pressed.connect(_on_new_game_pressed)
+	action_button = _make_button(ui_layer, "НОВАЯ ИГРА", Vector2(710, 528), Vector2(292, 36))
+	action_button.pressed.connect(_on_main_action_pressed)
 
 
 func _build_status_panel() -> void:
@@ -309,6 +312,7 @@ func _make_full_layer(layer_name: String) -> Control:
 func _start_matchmaking() -> void:
 	server_error = ""
 	pending_action = false
+	confirm_exit = false
 	game_over = false
 	result = {}
 	my_side = ""
@@ -359,6 +363,7 @@ func _send_find_match() -> void:
 func _cancel_search() -> void:
 	pending_find = false
 	pending_action = false
+	confirm_exit = false
 	if socket != null:
 		if socket.get_ready_state() == WebSocketPeer.STATE_OPEN:
 			_send_json({"type": "cancel_search"})
@@ -427,8 +432,11 @@ func _handle_server_text(text: String) -> void:
 		"opponent_left":
 			network_state = "opponent_left"
 			pending_action = false
+			confirm_exit = false
 			selected_piece_id = ""
 			_render()
+		"resigned":
+			_enter_lobby()
 
 
 func _apply_server_state(state: Dictionary) -> void:
@@ -477,9 +485,16 @@ func _apply_server_state(state: Dictionary) -> void:
 		for card_payload in hand_payload:
 			hands[my_side].append(_card_from_network(card_payload))
 
+	var opponent_hand_payload = state.get("opponent_hand")
+	if my_side != "" and opponent_side != "" and opponent_hand_payload is Array:
+		for card_payload in opponent_hand_payload:
+			hands[opponent_side].append(_card_from_network(card_payload))
+
 	current_player = String(state.get("current_player", ""))
 	deck_count = int(state.get("deck_count", 0))
 	game_over = bool(state.get("game_over", false))
+	if game_over:
+		confirm_exit = false
 	var result_value = state.get("result")
 	result = result_value if result_value is Dictionary else {}
 	selected_piece_id = ""
@@ -579,6 +594,8 @@ func _on_piece_pressed(piece_id: String) -> void:
 func _on_board_cell_pressed(cell: Vector2i) -> void:
 	if not _can_interact() or selected_piece_id.is_empty():
 		return
+	if _is_occupied(cell):
+		return
 	if not _is_move_target(cell):
 		return
 
@@ -611,8 +628,48 @@ func _on_skip_pressed() -> void:
 	_send_action("skip")
 
 
+func _on_main_action_pressed() -> void:
+	if network_state == "playing" and not game_over:
+		_request_exit()
+	else:
+		_on_new_game_pressed()
+
+
 func _on_new_game_pressed() -> void:
 	_start_matchmaking()
+
+
+func _request_exit() -> void:
+	if network_state != "playing" or game_over:
+		return
+	confirm_exit = true
+	_render()
+
+
+func _cancel_exit() -> void:
+	confirm_exit = false
+	_render()
+
+
+func _confirm_exit() -> void:
+	confirm_exit = false
+	if _send_json({"type": "resign"}):
+		_enter_lobby()
+	else:
+		network_state = "error"
+		server_error = "Не удалось выйти из игры: соединение потеряно."
+		_render()
+
+
+func _enter_lobby() -> void:
+	pending_action = false
+	pending_find = false
+	confirm_exit = false
+	network_state = "idle"
+	my_side = ""
+	opponent_side = ""
+	_clear_game_view()
+	_render()
 
 
 func _can_collect_for(player: String) -> bool:
@@ -842,8 +899,14 @@ func _render_board() -> void:
 				texture_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 				holder.add_child(texture_rect)
 			else:
-				var empty_label := _label(holder, "·", Vector2.ZERO, card_size, 18, Color(0.85, 0.88, 0.75, 0.30), HORIZONTAL_ALIGNMENT_CENTER)
-				empty_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+				var empty_texture := TextureRect.new()
+				empty_texture.texture = EMPTY_FIELD_TEXTURE
+				empty_texture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+				empty_texture.stretch_mode = TextureRect.STRETCH_SCALE
+				empty_texture.position = Vector2(inset, inset)
+				empty_texture.size = card_size
+				empty_texture.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				holder.add_child(empty_texture)
 
 			var own_here := own_protected.has(cell)
 			var enemy_here := enemy_protected.has(cell)
@@ -919,6 +982,8 @@ func _render_slots() -> void:
 func _render_hands() -> void:
 	_clear(hands_layer)
 
+	if opponent_side != "" and not hands.get(opponent_side, []).is_empty():
+		_draw_hand(hands[opponent_side], Vector2(HAND_X, HAND_TOP_Y))
 	if my_side != "":
 		_draw_hand(hands.get(my_side, []), Vector2(HAND_X, HAND_BOTTOM_Y))
 
@@ -1085,12 +1150,47 @@ func _can_select(piece_id: String) -> bool:
 func _render_overlay() -> void:
 	_clear(overlay_layer)
 
+	if confirm_exit:
+		_draw_exit_confirm_overlay()
+		return
+
 	if network_state in ["connecting", "searching", "error", "opponent_left"]:
 		_draw_network_overlay()
 		return
 
 	if game_over and not result.is_empty():
 		_draw_game_over_overlay()
+
+
+func _draw_exit_confirm_overlay() -> void:
+	var dim := ColorRect.new()
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.005, 0.012, 0.008, 0.74)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	overlay_layer.add_child(dim)
+
+	var panel := Panel.new()
+	panel.position = Vector2(252, 158)
+	panel.size = Vector2(520, 260)
+	panel.add_theme_stylebox_override("panel", _style_box(Color(0.025, 0.070, 0.048, 0.98), PANEL_BORDER, 2, 14))
+	overlay_layer.add_child(panel)
+
+	_label(panel, "ВЫЙТИ ИЗ ИГРЫ?", Vector2(0, 34), Vector2(520, 34), 24, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	var body := _label(
+		panel,
+		"Сопернику будет засчитана победа.",
+		Vector2(40, 94),
+		Vector2(440, 40),
+		14,
+		TEXT_MAIN,
+		HORIZONTAL_ALIGNMENT_CENTER
+	)
+	body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+
+	var yes_button := _make_button(panel, "ДА, ВЫЙТИ", Vector2(40, 190), Vector2(190, 38))
+	yes_button.pressed.connect(_confirm_exit)
+	var no_button := _make_button(panel, "ОТМЕНА", Vector2(290, 190), Vector2(190, 38))
+	no_button.pressed.connect(_cancel_exit)
 
 
 func _draw_network_overlay() -> void:
@@ -1148,9 +1248,26 @@ func _draw_game_over_overlay() -> void:
 	panel.add_theme_stylebox_override("panel", _style_box(Color(0.025, 0.070, 0.048, 0.98), PANEL_BORDER, 2, 14))
 	overlay_layer.add_child(panel)
 
+	var winner := String(result.get("winner", "draw"))
+	var reason := String(result.get("reason", "showdown"))
+
+	if reason == "opponent_left":
+		_label(panel, "СОПЕРНИК ПОКИНУЛ ИГРУ", Vector2(0, 30), Vector2(660, 36), 26, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+		var left_text := "ПОБЕДА" if winner == my_side else "ИГРА ЗАВЕРШЕНА"
+		var left_color: Color = PLAYER_COLORS.get(my_side, TEXT_MAIN) if winner == my_side else TEXT_MAIN
+		_label(panel, left_text, Vector2(0, 78), Vector2(660, 34), 23, left_color, HORIZONTAL_ALIGNMENT_CENTER)
+		var left_body := (
+			"Соперник покинул игру. Вам засчитана победа."
+			if winner == my_side
+			else "Вы покинули игру."
+		)
+		_label(panel, left_body, Vector2(40, 140), Vector2(580, 60), 15, TEXT_MAIN, HORIZONTAL_ALIGNMENT_CENTER)
+		var exit_button := _make_button(panel, "НОВАЯ ИГРА", Vector2(235, 330), Vector2(190, 38))
+		exit_button.pressed.connect(_on_new_game_pressed)
+		return
+
 	_label(panel, "ИГРА ОКОНЧЕНА", Vector2(0, 18), Vector2(660, 36), 28, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
 
-	var winner := String(result.get("winner", "draw"))
 	var winner_text := "НИЧЬЯ"
 	var winner_color := GOLD
 	if winner == my_side:
@@ -1158,7 +1275,7 @@ func _draw_game_over_overlay() -> void:
 		winner_color = PLAYER_COLORS[my_side]
 	elif winner != "draw":
 		winner_text = "ПОРАЖЕНИЕ"
-		winner_color = PLAYER_COLORS[winner]
+		winner_color = PLAYER_COLORS.get(winner, TEXT_MAIN)
 	_label(panel, winner_text, Vector2(0, 54), Vector2(660, 34), 23, winner_color, HORIZONTAL_ALIGNMENT_CENTER)
 
 	var winning_line := "Комбинации обоих игроков равны"
@@ -1166,28 +1283,30 @@ func _draw_game_over_overlay() -> void:
 		winning_line = "Победная комбинация: " + String(result.get("winner_name", ""))
 	_label(panel, winning_line, Vector2(0, 92), Vector2(660, 26), 16, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
 
+	var own_result: Dictionary = result.get(my_side, {})
+	var opponent_result: Dictionary = result.get(opponent_side, {})
+	var own_cards: Array = own_result.get("cards", [])
+	var opponent_cards: Array = opponent_result.get("cards", [])
 	_draw_result_column(
 		panel,
 		Rect2(30, 126, 290, 150),
 		"ВЫ · " + PLAYER_NAMES.get(my_side, ""),
 		my_side,
-		String(result.get("your_display_name", "—")),
-		result.get("your_cards", []),
-		false
+		String(own_result.get("display_name", "—")),
+		own_cards
 	)
 	_draw_result_column(
 		panel,
 		Rect2(340, 126, 290, 150),
 		"СОПЕРНИК · " + PLAYER_NAMES.get(opponent_side, ""),
 		opponent_side,
-		String(result.get("opponent_display_name", "—")),
-		[],
-		true
+		String(opponent_result.get("display_name", "—")),
+		opponent_cards
 	)
 
 	_label(
 		panel,
-		"У соперника показывается только название комбинации",
+		"Итоговые комбинации открыты",
 		Vector2(0, 284),
 		Vector2(660, 20),
 		11,
@@ -1205,8 +1324,7 @@ func _draw_result_column(
 	title: String,
 	player: String,
 	display_name: String,
-	cards: Array,
-	hide_cards: bool
+	cards: Array
 ) -> void:
 	var panel := Panel.new()
 	panel.position = rect.position
@@ -1217,8 +1335,7 @@ func _draw_result_column(
 	_label(panel, title, Vector2(12, 8), Vector2(266, 24), 14, PLAYER_COLORS.get(player, TEXT_MAIN))
 	_label(panel, display_name, Vector2(12, 36), Vector2(266, 28), 19, TEXT_MAIN)
 
-	var cards_text := "Карты скрыты" if hide_cards else _cards_text(cards)
-	var description := _label(panel, cards_text, Vector2(12, 70), Vector2(266, 70), 12, TEXT_DIM)
+	var description := _label(panel, _cards_text(cards), Vector2(12, 70), Vector2(266, 70), 12, TEXT_DIM)
 	description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 
@@ -1291,6 +1408,11 @@ func _update_status() -> void:
 
 	collect_button.disabled = not _can_interact() or not _can_collect_for(my_side)
 	skip_button.visible = _can_interact() and not _has_any_action(my_side)
+	action_button.text = (
+		"ВЫЙТИ ИЗ ИГРЫ"
+		if network_state == "playing" and not game_over
+		else "НОВАЯ ИГРА"
+	)
 
 
 func _update_player_labels() -> void:
