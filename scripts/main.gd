@@ -3,7 +3,9 @@ extends Control
 ## Клиент игры «Покерный двор».
 ## Состояние матча приходит с FastAPI-сервера; клиент отправляет только команды ходов.
 
-const DEFAULT_SERVER_URL := "ws://176.53.245.145:3322/ws"
+const LOCAL_SERVER_URL := "ws://127.0.0.1:3322/ws"
+const GLOBAL_SERVER_URL := "ws://176.53.245.145:3322/ws"
+const SETTINGS_PATH := "user://settings.cfg"
 const EMPTY_FIELD_TEXTURE := preload("res://sprites/cards/m_0.png")
 
 const SUITS := ["c", "d", "h", "s"]
@@ -45,15 +47,15 @@ const PLAYER_COLORS := {
 }
 const PIECE_TEXTURES := {
 	"white_king": preload("res://sprites/white_king.png"),
-	"white_castle": preload("res://sprites/white_castle.png"),
+	"white_castle": preload("res://sprites/white_cannon.png"),
 	"black_king": preload("res://sprites/black_king.png"),
-	"black_castle": preload("res://sprites/black_castle.png"),
+	"black_castle": preload("res://sprites/black_cannon.png"),
 }
 const PIECE_NAMES := {
-	"white_king": "Белый король",
-	"white_castle": "Белая башня",
-	"black_king": "Чёрный король",
-	"black_castle": "Чёрная башня",
+	"white_king": "Белая фигура",
+	"white_castle": "Белая пушка",
+	"black_king": "Чёрная фигура",
+	"black_castle": "Чёрная пушка",
 }
 const CASTLE_DIRECTION_ORDER := ["ne", "se", "sw", "nw"]
 const CASTLE_DIRECTION_CELLS := {
@@ -91,6 +93,9 @@ const HP_MAX := 2
 const PROTECTED_BLUE := Color(0.30, 0.64, 1.0, 0.26)
 const PROTECTED_RED := Color(1.0, 0.30, 0.28, 0.24)
 const PROTECTED_BOTH := Color(0.76, 0.38, 0.88, 0.25)
+const AURA_COLOR := Color(0.30, 0.72, 1.0, 1.0)
+const SPECIAL_ELIMINATE_COLOR := Color(1.0, 0.28, 0.22, 0.32)
+const SPECIAL_PROTECT_COLOR := Color(0.26, 0.68, 1.0, 0.30)
 const HEART_COLOR := Color(1.0, 0.22, 0.24)
 const PIECE_SHADER_CODE := """
 shader_type canvas_item;
@@ -132,8 +137,11 @@ var hands: Dictionary = {"white": [], "black": []}
 var pieces: Dictionary = {}
 var king_hp := {"white": 0, "black": 0}
 var castle_directions := {}
+var community_auras: Array[int] = []
 var current_player := ""
 var selected_piece_id := ""
+var special_mode := ""
+var pieces_hidden := false
 var game_over := false
 var result: Dictionary = {}
 
@@ -145,7 +153,8 @@ var socket: WebSocketPeer = null
 var pending_find := false
 var pending_action := false
 var confirm_exit := false
-var server_url := DEFAULT_SERVER_URL
+var server_mode := "global"
+var server_url := GLOBAL_SERVER_URL
 var card_texture_cache: Dictionary = {}
 
 var board_layer: Control
@@ -153,6 +162,7 @@ var slots_layer: Control
 var hands_layer: Control
 var pieces_layer: Control
 var ui_layer: Control
+var rules_layer: Control
 var overlay_layer: Control
 
 var turn_label: Label
@@ -161,19 +171,27 @@ var deck_label: Label
 var hint_label: Label
 var collect_button: Button
 var skip_button: Button
+var hide_pieces_button: Button
 var action_button: Button
+var server_local_button: Button
+var server_global_button: Button
 var own_hand_label: Label
 var opponent_info_label: Label
 var own_hearts_label: Label
 var opponent_hearts_label: Label
+var rules_button: Button
+var rules_panel: Panel
+var rules_expanded := false
 var piece_material: ShaderMaterial
 
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_load_server_setting()
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("--server="):
 			server_url = argument.substr("--server=".length())
+			server_mode = "custom"
 	_build_static_ui()
 	_clear_game_view()
 	_render()
@@ -193,6 +211,17 @@ func _center_window() -> void:
 
 func _process(_delta: float) -> void:
 	_poll_network()
+
+
+func _input(event: InputEvent) -> void:
+	if not pieces_hidden:
+		return
+	if event is InputEventMouseButton and not event.pressed:
+		pieces_hidden = false
+		_render()
+	elif event is InputEventScreenTouch and not event.pressed:
+		pieces_hidden = false
+		_render()
 
 
 # ---------------------------------------------------------------------------
@@ -218,11 +247,21 @@ func _build_static_ui() -> void:
 	hands_layer = _make_full_layer("HandsLayer")
 	pieces_layer = _make_full_layer("PiecesLayer")
 	ui_layer = _make_full_layer("UILayer")
+	rules_layer = _make_full_layer("RulesLayer")
 	overlay_layer = _make_full_layer("OverlayLayer")
 
 	# Заголовок и подпись.
 	_label(ui_layer, "ПОКЕРНЫЙ ДВОР", Vector2(28, 16), Vector2(280, 30), 20, GOLD)
-	_label(ui_layer, "сетевая партия · фигуры и карты", Vector2(30, 46), Vector2(280, 22), 11, TEXT_DIM)
+	_label(ui_layer, "сетевая партия · выбор сервера", Vector2(30, 46), Vector2(280, 22), 11, TEXT_DIM)
+
+	server_local_button = _make_button(ui_layer, "ЛОКАЛ", Vector2(28, 74), Vector2(74, 22))
+	server_local_button.add_theme_font_size_override("font_size", 10)
+	server_local_button.tooltip_text = "Локальный сервер: 127.0.0.1:3322"
+	server_local_button.pressed.connect(_select_server_mode.bind("local"))
+	server_global_button = _make_button(ui_layer, "ГЛОБАЛ", Vector2(108, 74), Vector2(74, 22))
+	server_global_button.add_theme_font_size_override("font_size", 10)
+	server_global_button.tooltip_text = "Глобальный сервер: 176.53.245.145:3322"
+	server_global_button.pressed.connect(_select_server_mode.bind("global"))
 
 	_label(ui_layer, "ОБЩИЕ КАРТЫ", Vector2(30, 104), Vector2(160, 22), 12, TEXT_DIM)
 	opponent_info_label = _label(ui_layer, "СОПЕРНИК", Vector2(250, 31), Vector2(165, 24), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
@@ -240,6 +279,11 @@ func _build_static_ui() -> void:
 	skip_button = _make_button(ui_layer, "ПРОПУСТИТЬ ХОД", Vector2(28, 506), Vector2(154, 32))
 	skip_button.pressed.connect(_on_skip_pressed)
 	skip_button.visible = false
+
+	hide_pieces_button = _make_button(ui_layer, "СКРЫТЬ ФИГУРЫ", Vector2(28, 540), Vector2(154, 30))
+	hide_pieces_button.tooltip_text = "Нажмите и удерживайте, чтобы увидеть карты под фигурами"
+	hide_pieces_button.button_down.connect(_on_hide_pieces_down)
+	hide_pieces_button.button_up.connect(_on_hide_pieces_up)
 
 	action_button = _make_button(ui_layer, "НОВАЯ ИГРА", Vector2(710, 528), Vector2(292, 36))
 	action_button.pressed.connect(_on_main_action_pressed)
@@ -261,39 +305,68 @@ func _build_status_panel() -> void:
 
 
 func _build_rules_panel() -> void:
-	var panel := Panel.new()
-	panel.position = Vector2(710, 176)
-	panel.size = Vector2(292, 346)
-	panel.add_theme_stylebox_override("panel", _style_box(Color(0.02, 0.06, 0.042, 0.80), Color(0.55, 0.48, 0.28, 0.55), 1, 10))
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ui_layer.add_child(panel)
+	rules_button = _make_button(rules_layer, "ПРАВИЛА", Vector2(710, 180), Vector2(292, 38))
+	rules_button.pressed.connect(_toggle_rules)
 
-	_label(panel, "ПРАВИЛА", Vector2(16, 10), Vector2(260, 24), 13, GOLD)
+	rules_panel = Panel.new()
+	rules_panel.position = Vector2(710, 18)
+	rules_panel.size = Vector2(292, 546)
+	rules_panel.add_theme_stylebox_override("panel", _style_box(Color(0.015, 0.050, 0.034, 0.985), PANEL_BORDER, 2, 10))
+	rules_panel.visible = false
+	rules_layer.add_child(rules_panel)
+
+	_label(rules_panel, "ПРАВИЛА", Vector2(16, 14), Vector2(160, 26), 15, GOLD)
+	var collapse_button := _make_button(rules_panel, "СВЕРНУТЬ", Vector2(196, 10), Vector2(82, 26))
+	collapse_button.add_theme_font_size_override("font_size", 10)
+	collapse_button.pressed.connect(_toggle_rules)
+
 	var rules := _label(
-		panel,
-		"Фигура ходит на 1 клетку.\n"
-		+ "На картах: валет — конь,\n"
-		+ "дама — слон, король — ладья,\n"
-		+ "туз — ферзь.\n\n"
-		+ "«Взять карту» — сразу влево.\n"
-		+ "Стрелка башни защищает 3\n"
-		+ "клетки. ◀ ▶ — поворот.\n"
+		rules_panel,
+		"Ходы по очереди.\n\n"
+		+ "Фигура и пушка ходят на 1 клетку.\n"
+		+ "Карта под фигурой задаёт ход:\n"
+		+ "валет — конь, дама — слон,\n"
+		+ "K — ладья, туз — ферзь.\n\n"
+		+ "Пушка защищает 3 клетки в сторону\n"
+		+ "ствола. Кнопки у пушки — поворот.\n"
 		+ "Голубые — ваша защита,\n"
-		+ "красные — защита врага.\n"
-		+ "Вход на чужую защиту: −1 ♥.\n\n"
-		+ "У короля 2 ♥. Без жизней башня\n"
-		+ "становится королём с 2 ♥, потом\n"
-		+ "фигуры исчезают.\n"
-		+ "5 ячеек — вскрытие: 2 карты\n"
-		+ "руки + 5 общих.",
-		Vector2(16, 38),
-		Vector2(258, 300),
+		+ "красные — защита врага.\n\n"
+		+ "«Взять карту» отправляет обычную\n"
+		+ "карту в общую ячейку слева.\n"
+		+ "m_1 — ликвидация, m_s — защита.\n"
+		+ "Встаньте на особую карту фигурой\n"
+		+ "и выберите общую карту слева.\n"
+		+ "Синяя аура снимается при ликвидации.\n\n"
+		+ "«Скрыть фигуры» показывает карты\n"
+		+ "под фигурами, пока кнопка нажата.\n\n"
+		+ "У фигуры 2 ♥. Без жизней пушка\n"
+		+ "становится фигурой с 2 ♥.\n"
+		+ "Потом фигуры исчезают.\n\n"
+		+ "5 общих карт — вскрытие:\n"
+		+ "2 карты руки + 5 общих.\n"
+		+ "Итоговые комбинации открыты.",
+		Vector2(16, 46),
+		Vector2(260, 480),
 		10,
 		TEXT_DIM
 	)
 	rules.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	rules.vertical_alignment = VERTICAL_ALIGNMENT_TOP
 	rules.clip_text = true
+
+
+func _toggle_rules() -> void:
+	rules_expanded = not rules_expanded
+	rules_panel.visible = rules_expanded
+	rules_button.visible = not rules_expanded
+
+
+func _collapse_rules() -> void:
+	rules_expanded = false
+	if rules_panel != null:
+		rules_panel.visible = false
+	if rules_button != null:
+		rules_button.visible = true
 
 
 func _make_full_layer(layer_name: String) -> Control:
@@ -309,11 +382,73 @@ func _make_full_layer(layer_name: String) -> Control:
 # Сеть и состояние матча
 # ---------------------------------------------------------------------------
 
+func _load_server_setting() -> void:
+	var config := ConfigFile.new()
+	if config.load(SETTINGS_PATH) == OK:
+		var saved := String(config.get_value("network", "mode", "global"))
+		if saved == "local" or saved == "global":
+			server_mode = saved
+	server_url = LOCAL_SERVER_URL if server_mode == "local" else GLOBAL_SERVER_URL
+
+
+func _save_server_setting() -> void:
+	var config := ConfigFile.new()
+	config.set_value("network", "mode", server_mode)
+	config.save(SETTINGS_PATH)
+
+
+func _can_change_server() -> bool:
+	return network_state == "idle"
+
+
+func _select_server_mode(mode: String) -> void:
+	if not _can_change_server():
+		return
+	if mode != "local" and mode != "global":
+		return
+	if mode == server_mode:
+		return
+
+	if socket != null:
+		socket.close()
+		socket = null
+	server_mode = mode
+	server_url = LOCAL_SERVER_URL if mode == "local" else GLOBAL_SERVER_URL
+	_save_server_setting()
+	_enter_lobby()
+
+
+func _update_server_buttons() -> void:
+	if server_local_button == null or server_global_button == null:
+		return
+
+	var enabled := _can_change_server()
+	for entry in [
+		[server_local_button, "local"],
+		[server_global_button, "global"],
+	]:
+		var button: Button = entry[0]
+		var mode: String = entry[1]
+		var active := server_mode == mode
+		var color := GOLD if active else TEXT_DIM
+		var border := GOLD if active else Color(0.38, 0.34, 0.22, 0.55)
+		var bg := Color(0.09, 0.22, 0.14, 0.96) if active else Color(0.035, 0.085, 0.06, 0.88)
+		button.disabled = not enabled
+		button.add_theme_color_override("font_color", color)
+		button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.78))
+		button.add_theme_color_override("font_disabled_color", Color(color.r, color.g, color.b, 0.62))
+		button.add_theme_stylebox_override("normal", _style_box(bg, border, 1, 6))
+		button.add_theme_stylebox_override("hover", _style_box(Color(0.10, 0.24, 0.15, 0.98), GOLD, 1, 6))
+		button.add_theme_stylebox_override("pressed", _style_box(Color(0.05, 0.13, 0.08, 0.98), border, 1, 6))
+		button.add_theme_stylebox_override("disabled", _style_box(Color(0.025, 0.06, 0.045, 0.72), border, 1, 6))
+
+
 func _start_matchmaking() -> void:
 	server_error = ""
 	pending_action = false
 	confirm_exit = false
 	game_over = false
+	_collapse_rules()
 	result = {}
 	my_side = ""
 	opponent_side = ""
@@ -473,6 +608,12 @@ func _apply_server_state(state: Dictionary) -> void:
 		for castle_id in directions_payload.keys():
 			castle_directions[String(castle_id)] = String(directions_payload[castle_id])
 
+	community_auras.clear()
+	var auras_payload = state.get("community_auras", [])
+	if auras_payload is Array:
+		for slot in auras_payload:
+			community_auras.append(int(slot))
+
 	var hp_payload = state.get("hp", {})
 	king_hp = {
 		"white": int(hp_payload.get("white", 0)) if hp_payload is Dictionary else 0,
@@ -498,6 +639,7 @@ func _apply_server_state(state: Dictionary) -> void:
 	var result_value = state.get("result")
 	result = result_value if result_value is Dictionary else {}
 	selected_piece_id = ""
+	special_mode = ""
 
 
 func _card_from_network(payload):
@@ -507,6 +649,7 @@ func _card_from_network(payload):
 	var card_id := String(payload.get("id", ""))
 	var rank := int(payload.get("rank", 0))
 	var suit := String(payload.get("suit", ""))
+	var kind := String(payload.get("kind", "card"))
 	if card_id.is_empty():
 		return null
 
@@ -514,6 +657,7 @@ func _card_from_network(payload):
 		"id": card_id,
 		"rank": rank,
 		"suit": suit,
+		"kind": kind,
 		"texture": _texture_for_card(card_id),
 	}
 
@@ -533,8 +677,11 @@ func _clear_game_view() -> void:
 	pieces = {}
 	king_hp = {"white": 0, "black": 0}
 	castle_directions = {}
+	community_auras.clear()
 	current_player = ""
 	selected_piece_id = ""
+	special_mode = ""
+	pieces_hidden = false
 	game_over = false
 	result = {}
 	deck_count = 0
@@ -562,6 +709,7 @@ func _send_action(action: String, extra: Dictionary = {}) -> void:
 
 	pending_action = true
 	selected_piece_id = ""
+	special_mode = ""
 	server_error = ""
 	_render()
 
@@ -583,6 +731,10 @@ func _can_interact() -> bool:
 func _on_piece_pressed(piece_id: String) -> void:
 	if not _can_interact():
 		return
+	if not special_mode.is_empty():
+		special_mode = ""
+		_render()
+		return
 	if not piece_id.begins_with(my_side + "_"):
 		return
 
@@ -592,7 +744,13 @@ func _on_piece_pressed(piece_id: String) -> void:
 
 
 func _on_board_cell_pressed(cell: Vector2i) -> void:
-	if not _can_interact() or selected_piece_id.is_empty():
+	if not _can_interact():
+		return
+
+	if not special_mode.is_empty():
+		return
+
+	if selected_piece_id.is_empty():
 		return
 	if _is_occupied(cell):
 		return
@@ -603,6 +761,14 @@ func _on_board_cell_pressed(cell: Vector2i) -> void:
 		"piece": selected_piece_id,
 		"to": [cell.x, cell.y],
 	})
+
+
+func _on_slot_pressed(index: int) -> void:
+	if not _can_interact() or special_mode.is_empty():
+		return
+	if not _is_special_target_slot(index):
+		return
+	_send_action("special", {"slot": index})
 
 
 func _rotate_castle(step: int) -> void:
@@ -617,8 +783,27 @@ func _rotate_castle(step: int) -> void:
 
 
 func _on_collect_pressed() -> void:
-	if not _can_interact() or not _can_collect_for(my_side):
+	if not _can_interact():
 		return
+
+	if not special_mode.is_empty():
+		special_mode = ""
+		_render()
+		return
+
+	if not _can_collect_for(my_side):
+		return
+
+	var card = _card_under_piece(my_side + "_king")
+	if card != null:
+		var kind := String(card.get("kind", "card"))
+		if kind == "eliminate" or kind == "protect":
+			special_mode = kind
+			selected_piece_id = ""
+			server_error = ""
+			_render()
+			return
+
 	_send_action("collect")
 
 
@@ -626,6 +811,17 @@ func _on_skip_pressed() -> void:
 	if not _can_interact() or _has_any_action(my_side):
 		return
 	_send_action("skip")
+
+
+func _on_hide_pieces_down() -> void:
+	pieces_hidden = true
+	_render()
+
+
+func _on_hide_pieces_up() -> void:
+	if pieces_hidden:
+		pieces_hidden = false
+		_render()
 
 
 func _on_main_action_pressed() -> void:
@@ -691,7 +887,7 @@ func _has_any_action(player: String) -> bool:
 	if not _player_has_pieces(player):
 		return false
 
-	# Башню всегда можно повернуть — это тоже ход.
+	# Пушку всегда можно повернуть — это тоже ход.
 	if pieces.has(player + "_castle"):
 		return true
 
@@ -799,6 +995,18 @@ func _is_move_target(cell: Vector2i) -> bool:
 	if selected_piece_id.is_empty() or not pieces.has(selected_piece_id):
 		return false
 	return _movement_targets(selected_piece_id).has(cell)
+
+
+func _is_special_target_slot(index: int) -> bool:
+	if special_mode.is_empty() or my_side.is_empty():
+		return false
+	if index < 0 or index >= community.size():
+		return false
+	if community[index] == null:
+		return false
+	if special_mode == "protect" and community_auras.has(index):
+		return false
+	return true
 
 
 func _is_occupied(cell: Vector2i, except_piece_id := "") -> bool:
@@ -939,7 +1147,11 @@ func _render_board() -> void:
 				holder.add_child(frame)
 
 			var button := _make_invisible_button(holder, cell_size)
-			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if _is_move_target(cell) else Control.CURSOR_ARROW
+			button.mouse_default_cursor_shape = (
+				Control.CURSOR_POINTING_HAND
+				if _is_move_target(cell)
+				else Control.CURSOR_ARROW
+			)
 			button.pressed.connect(_on_board_cell_pressed.bind(cell))
 
 
@@ -955,14 +1167,26 @@ func _render_slots() -> void:
 		slots_layer.add_child(holder)
 
 		var is_empty := community[i] == null
+		var has_aura := community_auras.has(i)
+		var is_target := _is_special_target_slot(i)
 		var border_color := Color(0.68, 0.72, 0.58, 0.55)
+		if has_aura:
+			border_color = AURA_COLOR
+		if is_target:
+			border_color = (
+				Color(1.0, 0.30, 0.22, 0.95)
+				if special_mode == "eliminate"
+				else Color(0.35, 0.75, 1.0, 0.98)
+			)
 		var bg_color := Color(0.02, 0.06, 0.04, 0.50)
+		if has_aura:
+			bg_color = Color(0.10, 0.24, 0.38, 0.55)
 
 		var frame := Panel.new()
 		frame.position = Vector2.ZERO
 		frame.size = Vector2(SLOT_SIZE, SLOT_SIZE)
 		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		frame.add_theme_stylebox_override("panel", _style_box(bg_color, border_color, 2, 7))
+		frame.add_theme_stylebox_override("panel", _style_box(bg_color, border_color, 3 if has_aura or is_target else 2, 7))
 		holder.add_child(frame)
 
 		if is_empty:
@@ -977,6 +1201,50 @@ func _render_slots() -> void:
 			texture_rect.size = Vector2(SLOT_SIZE - 4.0, SLOT_SIZE - 4.0)
 			texture_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			holder.add_child(texture_rect)
+
+		if is_target:
+			var highlight := ColorRect.new()
+			highlight.position = Vector2(2, 2)
+			highlight.size = Vector2(SLOT_SIZE - 4.0, SLOT_SIZE - 4.0)
+			highlight.color = (
+				SPECIAL_ELIMINATE_COLOR
+				if special_mode == "eliminate"
+				else SPECIAL_PROTECT_COLOR
+			)
+			highlight.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			holder.add_child(highlight)
+
+		if has_aura:
+			_add_shield_icon(holder, Vector2(SLOT_SIZE - 12.0, 11.0))
+
+		var button := _make_invisible_button(holder, Vector2(SLOT_SIZE, SLOT_SIZE))
+		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if is_target else Control.CURSOR_ARROW
+		button.pressed.connect(_on_slot_pressed.bind(i))
+
+
+func _add_shield_icon(holder: Control, center: Vector2) -> void:
+	var shield_points := PackedVector2Array([
+		center + Vector2(-7, -8),
+		center + Vector2(7, -8),
+		center + Vector2(7, 1),
+		center + Vector2(0, 8),
+		center + Vector2(-7, 1),
+	])
+	var inner_points := PackedVector2Array([
+		center + Vector2(-4.5, -5.5),
+		center + Vector2(4.5, -5.5),
+		center + Vector2(4.5, 0),
+		center + Vector2(0, 5),
+		center + Vector2(-4.5, 0),
+	])
+	var outline := Polygon2D.new()
+	outline.polygon = shield_points
+	outline.color = Color(0.035, 0.16, 0.30, 0.98)
+	holder.add_child(outline)
+	var shield := Polygon2D.new()
+	shield.polygon = inner_points
+	shield.color = AURA_COLOR
+	holder.add_child(shield)
 
 
 func _render_hands() -> void:
@@ -1010,12 +1278,20 @@ func _draw_hand(cards: Array, origin: Vector2) -> void:
 
 func _render_pieces() -> void:
 	_clear(pieces_layer)
+	if pieces_hidden:
+		return
 
-	var piece_size := Vector2(30, 47)
 	for piece_id in pieces.keys():
+		var is_cannon := String(piece_id).ends_with("_castle")
+		var piece_size := Vector2(38, 38) if is_cannon else Vector2(30, 47)
 		var cell: Vector2i = pieces[piece_id]
 		var center := _board_cell_center(cell)
 		var position := center - piece_size * 0.5 + Vector2(0, -2)
+		var cannon_rotation := 0.0
+		if is_cannon:
+			var direction_key := String(castle_directions.get(piece_id, "ne"))
+			var direction := _display_direction_vector(direction_key)
+			cannon_rotation = atan2(direction.y, direction.x) + PI / 4.0
 
 		if piece_id == selected_piece_id:
 			var ring := Panel.new()
@@ -1031,6 +1307,8 @@ func _render_pieces() -> void:
 		shadow.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		shadow.position = position + Vector2(2, 3)
 		shadow.size = piece_size
+		shadow.pivot_offset = piece_size * 0.5
+		shadow.rotation = cannon_rotation
 		shadow.modulate = Color(0, 0, 0, 0.38)
 		shadow.material = piece_material
 		shadow.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1043,17 +1321,14 @@ func _render_pieces() -> void:
 		button.material = piece_material
 		button.position = position
 		button.size = piece_size
+		button.pivot_offset = piece_size * 0.5
+		button.rotation = cannon_rotation
 		button.focus_mode = Control.FOCUS_NONE
 		button.tooltip_text = PIECE_NAMES[piece_id]
-		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if _can_select(piece_id) else Control.CURSOR_ARROW
 		button.modulate = Color(1.0, 0.93, 0.62) if piece_id == selected_piece_id else Color.WHITE
+		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if _can_select(piece_id) else Control.CURSOR_ARROW
 		button.pressed.connect(_on_piece_pressed.bind(piece_id))
 		pieces_layer.add_child(button)
-
-	# Стрелки рисуем отдельным проходом, чтобы они всегда были поверх фигур.
-	for piece_id in pieces.keys():
-		if String(piece_id).ends_with("_castle"):
-			_draw_castle_arrow(String(piece_id))
 
 	var selected_castle := my_side + "_castle"
 	if _can_interact() and selected_piece_id == selected_castle and pieces.has(selected_castle):
@@ -1063,80 +1338,87 @@ func _render_pieces() -> void:
 func _draw_rotate_controls(castle_id: String) -> void:
 	var cell: Vector2i = pieces[castle_id]
 	var center := _board_cell_center(cell)
+	var direction_key := String(castle_directions.get(castle_id, "ne"))
+	var direction := _display_direction_vector(direction_key)
+	var perpendicular := Vector2(-direction.y, direction.x)
 	var button_size := Vector2(20, 20)
-	var top := center.y - button_size.y * 0.5
-	_add_rotate_button("◀", Vector2(center.x - 29.0, top), -1, "Повернуть влево")
-	_add_rotate_button("▶", Vector2(center.x + 9.0, top), 1, "Повернуть вправо")
+	var offset := perpendicular * 24.0
+
+	_add_rotate_button(center + offset - button_size * 0.5, 1, direction, "Повернуть по часовой стрелке")
+	_add_rotate_button(center - offset - button_size * 0.5, -1, direction, "Повернуть против часовой стрелки")
 
 
-func _add_rotate_button(text: String, position: Vector2, step: int, tooltip: String) -> void:
+func _add_rotate_button(position: Vector2, step: int, direction: Vector2, tooltip: String) -> void:
+	var holder := Control.new()
+	holder.position = position
+	holder.size = Vector2(20, 20)
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pieces_layer.add_child(holder)
+
 	var button := Button.new()
-	button.text = text
-	button.position = position
+	button.position = Vector2.ZERO
 	button.size = Vector2(20, 20)
 	button.focus_mode = Control.FOCUS_NONE
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	button.tooltip_text = tooltip
-	button.add_theme_font_size_override("font_size", 10)
-	button.add_theme_color_override("font_color", Color(1.0, 0.97, 0.82))
-	button.add_theme_color_override("font_hover_color", Color(1.0, 1.0, 1.0))
-	button.add_theme_color_override("font_pressed_color", Color(0.85, 0.80, 0.62))
-	button.add_theme_stylebox_override("normal", _style_box(Color(0.025, 0.07, 0.05, 0.96), GOLD, 1, 10))
-	button.add_theme_stylebox_override("hover", _style_box(Color(0.09, 0.22, 0.14, 0.98), Color(1.0, 0.86, 0.48), 1, 10))
-	button.add_theme_stylebox_override("pressed", _style_box(Color(0.04, 0.11, 0.072, 0.98), Color(0.80, 0.68, 0.34), 1, 10))
+	button.add_theme_stylebox_override("normal", _style_box(Color(0.025, 0.07, 0.05, 0.58), Color(0.55, 0.48, 0.28, 0.55), 1, 10))
+	button.add_theme_stylebox_override("hover", _style_box(Color(0.08, 0.20, 0.13, 0.88), GOLD, 1, 10))
+	button.add_theme_stylebox_override("pressed", _style_box(Color(0.04, 0.11, 0.072, 0.92), Color(0.80, 0.68, 0.34), 1, 10))
 	button.pressed.connect(_rotate_castle.bind(step))
-	pieces_layer.add_child(button)
+	holder.add_child(button)
+	_draw_rotation_arc(holder, direction, step)
 
 
-func _draw_castle_arrow(piece_id: String) -> void:
-	if not pieces.has(piece_id) or not castle_directions.has(piece_id):
-		return
+func _draw_rotation_arc(holder: Control, direction: Vector2, step: int) -> void:
+	var center := Vector2(10, 10)
+	var radius := 6.8
+	var base_angle := atan2(direction.y, direction.x)
+	var sweep := deg_to_rad(120.0) * step
 
-	var direction_key := String(castle_directions[piece_id])
-	if not CASTLE_DIRECTION_VECTORS.has(direction_key):
-		direction_key = "nw"
-	var direction := _display_direction_vector(direction_key)
-	var perpendicular := Vector2(-direction.y, direction.x)
-	var cell: Vector2i = pieces[piece_id]
-	var center := _board_cell_center(cell)
+	var arc_points := PackedVector2Array()
+	for i in range(10):
+		var angle := base_angle + sweep * (float(i) / 9.0)
+		arc_points.append(center + Vector2(cos(angle), sin(angle)) * radius)
 
-	var tail := center - direction * 2.0
-	var tip := center + direction * 17.0
-	var head_base := tip - direction * 7.0
+	var end_angle := base_angle + sweep
+	var end_point := center + Vector2(cos(end_angle), sin(end_angle)) * radius
+	var tangent_angle := end_angle + (PI * 0.5 if step > 0 else -PI * 0.5)
+	var arrow_dir := Vector2(cos(tangent_angle), sin(tangent_angle))
+	var arrow_perp := Vector2(-arrow_dir.y, arrow_dir.x)
+	var head_base := end_point - arrow_dir * 4.4
 
-	# Тёмный контур, чтобы стрелка читалась и на жёлтой, и на тёмной башне.
-	var outline_line := Line2D.new()
-	outline_line.points = PackedVector2Array([tail, head_base])
-	outline_line.width = 5.6
-	outline_line.default_color = Color(0.03, 0.025, 0.015, 0.92)
-	outline_line.antialiased = true
-	pieces_layer.add_child(outline_line)
+	var shadow_line := Line2D.new()
+	shadow_line.points = arc_points
+	shadow_line.width = 4.4
+	shadow_line.default_color = Color(0.01, 0.02, 0.015, 0.9)
+	shadow_line.antialiased = true
+	holder.add_child(shadow_line)
 
-	var arrow_line := Line2D.new()
-	arrow_line.points = PackedVector2Array([tail, head_base])
-	arrow_line.width = 2.6
-	arrow_line.default_color = Color(1.0, 0.97, 0.82)
-	arrow_line.antialiased = true
-	pieces_layer.add_child(arrow_line)
+	var line := Line2D.new()
+	line.points = arc_points
+	line.width = 2.2
+	line.default_color = Color(1.0, 0.96, 0.78)
+	line.antialiased = true
+	holder.add_child(line)
 
-	var outline_head := Polygon2D.new()
-	outline_head.polygon = PackedVector2Array([
-		tip + direction * 1.4,
-		head_base + perpendicular * 6.2,
-		head_base - perpendicular * 6.2,
+	var shadow_head := Polygon2D.new()
+	shadow_head.polygon = PackedVector2Array([
+		end_point + arrow_dir * 1.2,
+		head_base + arrow_perp * 5.0,
+		head_base - arrow_perp * 5.0,
 	])
-	outline_head.color = Color(0.03, 0.025, 0.015, 0.92)
-	pieces_layer.add_child(outline_head)
+	shadow_head.color = Color(0.01, 0.02, 0.015, 0.9)
+	holder.add_child(shadow_head)
 
-	var arrow_head := Polygon2D.new()
-	arrow_head.polygon = PackedVector2Array([
-		tip,
-		head_base + perpendicular * 4.3,
-		head_base - perpendicular * 4.3,
+	var head := Polygon2D.new()
+	head.polygon = PackedVector2Array([
+		end_point,
+		head_base + arrow_perp * 3.6,
+		head_base - arrow_perp * 3.6,
 	])
-	arrow_head.color = Color(1.0, 0.97, 0.82)
-	arrow_head.antialiased = true
-	pieces_layer.add_child(arrow_head)
+	head.color = Color(1.0, 0.96, 0.78)
+	head.antialiased = true
+	holder.add_child(head)
 
 
 func _can_select(piece_id: String) -> bool:
@@ -1232,7 +1514,10 @@ func _draw_network_overlay() -> void:
 	if network_state in ["connecting", "searching"]:
 		button.pressed.connect(_cancel_search)
 	else:
+		button.position = Vector2(310, 196)
 		button.pressed.connect(_start_matchmaking)
+		var lobby_button := _make_button(panel, "В ЛОББИ", Vector2(40, 196), Vector2(190, 38))
+		lobby_button.pressed.connect(_enter_lobby)
 
 
 func _draw_game_over_overlay() -> void:
@@ -1262,7 +1547,9 @@ func _draw_game_over_overlay() -> void:
 			else "Вы покинули игру."
 		)
 		_label(panel, left_body, Vector2(40, 140), Vector2(580, 60), 15, TEXT_MAIN, HORIZONTAL_ALIGNMENT_CENTER)
-		var exit_button := _make_button(panel, "НОВАЯ ИГРА", Vector2(235, 330), Vector2(190, 38))
+		var lobby_button := _make_button(panel, "В ЛОББИ", Vector2(100, 330), Vector2(190, 38))
+		lobby_button.pressed.connect(_enter_lobby)
+		var exit_button := _make_button(panel, "НОВАЯ ИГРА", Vector2(370, 330), Vector2(190, 38))
 		exit_button.pressed.connect(_on_new_game_pressed)
 		return
 
@@ -1314,8 +1601,10 @@ func _draw_game_over_overlay() -> void:
 		HORIZONTAL_ALIGNMENT_CENTER
 	)
 
-	var button := _make_button(panel, "НОВАЯ ИГРА", Vector2(235, 330), Vector2(190, 38))
+	var button := _make_button(panel, "НОВАЯ ИГРА", Vector2(370, 330), Vector2(190, 38))
 	button.pressed.connect(_on_new_game_pressed)
+	var lobby_button := _make_button(panel, "В ЛОББИ", Vector2(100, 330), Vector2(190, 38))
+	lobby_button.pressed.connect(_enter_lobby)
 
 
 func _draw_result_column(
@@ -1384,20 +1673,26 @@ func _update_status() -> void:
 					hint_label.text = server_error
 				elif pending_action:
 					hint_label.text = "Ход отправлен. Ожидаем ответ сервера..."
+				elif not special_mode.is_empty():
+					hint_label.text = (
+						"Выберите общую карту слева для ликвидации."
+						if special_mode == "eliminate"
+						else "Выберите общую карту слева для защиты."
+					)
 				elif current_player != my_side:
 					hint_label.text = "Ожидайте хода соперника."
 				else:
 					var castle_id := my_side + "_castle"
 					if selected_piece_id == castle_id and pieces.has(castle_id):
-						hint_label.text = _movement_hint(selected_piece_id) + " Кнопки ◀ ▶ — поворот."
+						hint_label.text = _movement_hint(selected_piece_id) + " Дуги — поворот."
 					elif not selected_piece_id.is_empty():
 						hint_label.text = _movement_hint(selected_piece_id)
 					elif not _has_any_action(my_side):
 						hint_label.text = "Нет доступных ходов — пропустите ход."
 					elif not _player_has_pieces(opponent_side):
-						hint_label.text = "Фигуры соперника потеряны. Заполните 5 общих карт."
+						hint_label.text = "Соперник потерял фигуры. Заполните 5 карт."
 					else:
-						hint_label.text = "Выберите своего короля или башню, либо возьмите карту."
+						hint_label.text = "Выберите фигуру/пушку или карту."
 
 	var filled := 0
 	for card in community:
@@ -1406,13 +1701,18 @@ func _update_status() -> void:
 	table_label.text = "Общие карты: %d / 5" % filled
 	deck_label.text = "В колоде: %d" % deck_count
 
-	collect_button.disabled = not _can_interact() or not _can_collect_for(my_side)
+	collect_button.text = "ОТМЕНА" if not special_mode.is_empty() else "ВЗЯТЬ КАРТУ"
+	collect_button.disabled = (
+		not _can_interact()
+		or (special_mode.is_empty() and not _can_collect_for(my_side))
+	)
 	skip_button.visible = _can_interact() and not _has_any_action(my_side)
 	action_button.text = (
 		"ВЫЙТИ ИЗ ИГРЫ"
 		if network_state == "playing" and not game_over
 		else "НОВАЯ ИГРА"
 	)
+	_update_server_buttons()
 
 
 func _update_player_labels() -> void:
@@ -1432,15 +1732,15 @@ func _update_player_labels() -> void:
 func _movement_hint(piece_id: String) -> String:
 	match _movement_mode(piece_id):
 		"knight":
-			return "Валет: ход коня. Выберите клетку."
+			return "Валет: ход коня."
 		"bishop":
-			return "Дама: ход слона. Выберите клетку."
+			return "Дама: ход слона."
 		"rook":
-			return "Король: ход ладьи. Выберите клетку."
+			return "K: ход ладьи."
 		"queen":
-			return "Туз: ход ферзя. Выберите клетку."
+			return "Туз: ход ферзя."
 		_:
-			return "Выберите соседнюю клетку для хода."
+			return "Соседняя клетка."
 
 
 func _update_hearts() -> void:
@@ -1471,6 +1771,8 @@ func _cards_text(cards: Array) -> String:
 
 
 func _card_label(card: Dictionary) -> String:
+	if String(card.get("kind", "card")) != "card":
+		return String(card.get("id", "?"))
 	return String(RANK_LABEL[int(card["rank"])]) + String(SUIT_SYMBOL[String(card["suit"])])
 
 
