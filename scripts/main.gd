@@ -168,8 +168,6 @@ var collect_button: Button
 var skip_button: Button
 var hide_pieces_button: Button
 var action_button: Button
-var server_local_button: Button
-var server_global_button: Button
 var own_hand_label: Label
 var opponent_info_label: Label
 var own_king_icon: TextureRect
@@ -254,20 +252,11 @@ func _build_static_ui() -> void:
 
 	# Заголовок и подпись.
 	_label(ui_layer, "ПОКЕРНЫЙ ДВОР", Vector2(28, 16), Vector2(280, 30), 20, GOLD)
-	_label(ui_layer, "сетевая партия · выбор сервера", Vector2(30, 46), Vector2(280, 22), 11, TEXT_DIM)
-
-	server_local_button = _make_button(ui_layer, "ЛОКАЛ", Vector2(28, 74), Vector2(74, 22))
-	server_local_button.add_theme_font_size_override("font_size", 10)
-	server_local_button.tooltip_text = "Локальный сервер: 127.0.0.1:3322"
-	server_local_button.pressed.connect(_select_server_mode.bind("local"))
-	server_global_button = _make_button(ui_layer, "ГЛОБАЛ", Vector2(108, 74), Vector2(74, 22))
-	server_global_button.add_theme_font_size_override("font_size", 10)
-	server_global_button.tooltip_text = "Глобальный сервер: 176.53.245.145:3322"
-	server_global_button.pressed.connect(_select_server_mode.bind("global"))
+	_label(ui_layer, "сетевая партия", Vector2(30, 46), Vector2(280, 22), 11, TEXT_DIM)
 
 	_label(ui_layer, "ОБЩИЕ КАРТЫ", Vector2(30, 104), Vector2(160, 22), 12, TEXT_DIM)
-	opponent_info_label = _label(ui_layer, "СОПЕРНИК", Vector2(250, 31), Vector2(165, 24), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
-	own_hand_label = _label(ui_layer, "ВАША РУКА", Vector2(250, 514), Vector2(165, 24), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+	opponent_info_label = _label(ui_layer, "СОПЕРНИК", Vector2(250, 100), Vector2(165, 24), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+	own_hand_label = _label(ui_layer, "ВАША РУКА", Vector2(250, 452), Vector2(165, 24), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 
 	_build_hp_display()
 	_build_status_panel()
@@ -290,14 +279,14 @@ func _build_static_ui() -> void:
 
 
 func _build_hp_display() -> void:
-	opponent_king_icon = _make_hp_icon(Vector2(524, 0))
+	opponent_king_icon = _make_hp_icon(Vector2(340, 0))
 	opponent_castle_icon = _make_hp_icon(Vector2(620, 0))
-	opponent_king_hearts_label = _label(ui_layer, "", Vector2(493, 28), Vector2(90, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
+	opponent_king_hearts_label = _label(ui_layer, "", Vector2(309, 28), Vector2(90, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
 	opponent_castle_hearts_label = _label(ui_layer, "", Vector2(589, 28), Vector2(90, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
 
-	own_king_icon = _make_hp_icon(Vector2(524, 488))
+	own_king_icon = _make_hp_icon(Vector2(340, 488))
 	own_castle_icon = _make_hp_icon(Vector2(620, 488))
-	own_king_hearts_label = _label(ui_layer, "", Vector2(493, 516), Vector2(90, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
+	own_king_hearts_label = _label(ui_layer, "", Vector2(309, 516), Vector2(90, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
 	own_castle_hearts_label = _label(ui_layer, "", Vector2(589, 516), Vector2(90, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
 
 
@@ -476,29 +465,16 @@ func _select_server_mode(mode: String) -> void:
 	_enter_lobby()
 
 
-func _update_server_buttons() -> void:
-	if server_local_button == null or server_global_button == null:
-		return
-
-	var enabled := _can_change_server()
-	for entry in [
-		[server_local_button, "local"],
-		[server_global_button, "global"],
-	]:
-		var button: Button = entry[0]
-		var mode: String = entry[1]
-		var active := server_mode == mode
-		var color := GOLD if active else TEXT_DIM
-		var border := GOLD if active else Color(0.38, 0.34, 0.22, 0.55)
-		var bg := Color(0.09, 0.22, 0.14, 0.96) if active else Color(0.035, 0.085, 0.06, 0.88)
-		button.disabled = not enabled
-		button.add_theme_color_override("font_color", color)
-		button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.78))
-		button.add_theme_color_override("font_disabled_color", Color(color.r, color.g, color.b, 0.62))
-		button.add_theme_stylebox_override("normal", _style_box(bg, border, 1, 6))
-		button.add_theme_stylebox_override("hover", _style_box(Color(0.10, 0.24, 0.15, 0.98), GOLD, 1, 6))
-		button.add_theme_stylebox_override("pressed", _style_box(Color(0.05, 0.13, 0.08, 0.98), border, 1, 6))
-		button.add_theme_stylebox_override("disabled", _style_box(Color(0.025, 0.06, 0.045, 0.72), border, 1, 6))
+func _style_server_button(button: Button, mode: String) -> void:
+	var active := server_mode == mode
+	var color := GOLD if active else TEXT_DIM
+	var border := GOLD if active else Color(0.38, 0.34, 0.22, 0.55)
+	var bg := Color(0.09, 0.22, 0.14, 0.96) if active else Color(0.035, 0.085, 0.06, 0.88)
+	button.add_theme_color_override("font_color", color)
+	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.78))
+	button.add_theme_stylebox_override("normal", _style_box(bg, border, 1, 6))
+	button.add_theme_stylebox_override("hover", _style_box(Color(0.10, 0.24, 0.15, 0.98), GOLD, 1, 6))
+	button.add_theme_stylebox_override("pressed", _style_box(Color(0.05, 0.13, 0.08, 0.98), border, 1, 6))
 
 
 func _start_matchmaking(request: Dictionary) -> void:
@@ -1644,25 +1620,37 @@ func _draw_lobby_overlay() -> void:
 	overlay_layer.add_child(dim)
 
 	var panel := Panel.new()
-	panel.position = Vector2(242, 154)
-	panel.size = Vector2(540, 300)
+	panel.position = Vector2(232, 120)
+	panel.size = Vector2(560, 330)
 	panel.add_theme_stylebox_override("panel", _style_box(Color(0.025, 0.070, 0.048, 0.98), PANEL_BORDER, 2, 14))
 	overlay_layer.add_child(panel)
 
-	_label(panel, "ПОКЕРНЫЙ ДВОР", Vector2(0, 22), Vector2(540, 38), 28, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
-	_label(panel, "Создайте матч или найдите уже созданный.", Vector2(40, 66), Vector2(460, 24), 13, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, "ПОКЕРНЫЙ ДВОР", Vector2(0, 18), Vector2(560, 38), 28, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, "Создайте матч или найдите уже созданный.", Vector2(40, 56), Vector2(480, 22), 13, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
 
-	var create_button := _make_button(panel, "СОЗДАТЬ МАТЧ", Vector2(40, 112), Vector2(220, 48))
+	_label(panel, "СЕРВЕР", Vector2(0, 88), Vector2(560, 20), 11, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+	var local_button := _make_button(panel, "ЛОКАЛ", Vector2(165, 110), Vector2(110, 32))
+	local_button.add_theme_font_size_override("font_size", 12)
+	local_button.tooltip_text = "Локальный сервер: 127.0.0.1:3322"
+	local_button.pressed.connect(_select_server_mode.bind("local"))
+	_style_server_button(local_button, "local")
+	var global_button := _make_button(panel, "ГЛОБАЛ", Vector2(285, 110), Vector2(110, 32))
+	global_button.add_theme_font_size_override("font_size", 12)
+	global_button.tooltip_text = "Глобальный сервер: 176.53.245.145:3322"
+	global_button.pressed.connect(_select_server_mode.bind("global"))
+	_style_server_button(global_button, "global")
+
+	var create_button := _make_button(panel, "СОЗДАТЬ МАТЧ", Vector2(40, 170), Vector2(230, 48))
 	create_button.add_theme_font_size_override("font_size", 16)
 	create_button.pressed.connect(_on_create_match_pressed)
-	var find_button := _make_button(panel, "НАЙТИ МАТЧ", Vector2(280, 112), Vector2(220, 48))
+	var find_button := _make_button(panel, "НАЙТИ МАТЧ", Vector2(290, 170), Vector2(230, 48))
 	find_button.add_theme_font_size_override("font_size", 16)
 	find_button.pressed.connect(_on_find_match_pressed)
 
 	var mode_text := "сразу после ухода с пустой клетки" if refill_mode == "immediate" else "после 3 общих карт"
-	_label(panel, "Последние настройки: " + mode_text + ".", Vector2(40, 184), Vector2(460, 22), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
-	_label(panel, "Здоровье: фигура " + _hp_choice_text(king_hp_choice) + ", пушка " + _hp_choice_text(castle_hp_choice) + ".", Vector2(40, 208), Vector2(460, 22), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
-	_label(panel, "Сервер: " + ("локальный" if server_mode == "local" else "глобальный"), Vector2(40, 236), Vector2(460, 22), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, "Последние настройки: " + mode_text + ".", Vector2(40, 240), Vector2(480, 22), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, "Здоровье: фигура " + _hp_choice_text(king_hp_choice) + ", пушка " + _hp_choice_text(castle_hp_choice) + ".", Vector2(40, 264), Vector2(480, 22), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, "Выбор сервера сохраняется для следующих запусков.", Vector2(40, 294), Vector2(480, 20), 10, Color(0.60, 0.66, 0.58), HORIZONTAL_ALIGNMENT_CENTER)
 
 
 func _hp_choice_text(value: int) -> String:
@@ -2000,7 +1988,6 @@ func _update_status() -> void:
 		else "НОВАЯ ИГРА"
 	)
 	action_button.visible = network_state == "playing"
-	_update_server_buttons()
 
 
 func _update_player_labels() -> void:
