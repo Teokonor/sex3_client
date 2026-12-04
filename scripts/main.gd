@@ -92,9 +92,7 @@ void fragment() {
 }
 """
 
-const BOARD_RECT := Rect2(361.0, 132.0, 302.0, 302.0)
-const BOARD_CELL := 302.0 / 5.0
-const BOARD_SIZE := 5
+const BOARD_RECT := Rect2(332.0, 104.0, 360.0, 360.0)
 
 const SLOT_SIZE := 60.0
 const SLOT_X := 38.0
@@ -114,6 +112,8 @@ const TEXT_DIM := Color(0.74, 0.79, 0.70)
 const GOLD := Color(0.95, 0.79, 0.38)
 
 var deck_count := 0
+var discard_count := 0
+var board_size := 5
 var board: Array = []
 var community: Array = [null, null, null, null, null]
 var hands: Dictionary = {"white": [], "black": []}
@@ -124,7 +124,7 @@ var hp_max := {"king": 2, "castle": 5}
 var castle_directions := {}
 var community_auras: Array[int] = []
 var current_player := ""
-var match_refill_mode := "immediate"
+var match_cannon_range := 2
 var selected_piece_id := ""
 var special_mode := ""
 var pieces_hidden := false
@@ -144,6 +144,18 @@ var search_role := ""
 var game_settings := {"refill_mode": "immediate"}
 var refill_mode := "immediate"
 var refill_mode_buttons: Dictionary = {}
+var damage_mode := "move"
+var damage_mode_buttons: Dictionary = {}
+var board_size_choice := 5
+var board_size_buttons: Dictionary = {}
+var cannon_range_choice := 2
+var cannon_range_buttons: Dictionary = {}
+var tarot_enabled := true
+var tarot_buttons: Dictionary = {}
+var eliminate_count_choice := 8
+var eliminate_count_buttons: Dictionary = {}
+var protect_count_choice := 8
+var protect_count_buttons: Dictionary = {}
 var king_hp_choice := 2
 var castle_hp_choice := 5
 var king_hp_buttons: Dictionary = {}
@@ -255,8 +267,8 @@ func _build_static_ui() -> void:
 	_label(ui_layer, "сетевая партия", Vector2(30, 46), Vector2(280, 22), 11, TEXT_DIM)
 
 	_label(ui_layer, "ОБЩИЕ КАРТЫ", Vector2(30, 104), Vector2(160, 22), 12, TEXT_DIM)
-	opponent_info_label = _label(ui_layer, "СОПЕРНИК", Vector2(250, 100), Vector2(165, 24), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
-	own_hand_label = _label(ui_layer, "ВАША РУКА", Vector2(250, 452), Vector2(165, 24), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+	opponent_info_label = _label(ui_layer, "СОПЕРНИК", Vector2(175, 82), Vector2(150, 20), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+	own_hand_label = _label(ui_layer, "ВАША РУКА", Vector2(175, 466), Vector2(150, 20), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 
 	_build_hp_display()
 	_build_status_panel()
@@ -322,8 +334,8 @@ func _build_rules_panel() -> void:
 	rules_button.pressed.connect(_toggle_rules)
 
 	rules_panel = Panel.new()
-	rules_panel.position = Vector2(710, 18)
-	rules_panel.size = Vector2(292, 610)
+	rules_panel.position = Vector2(710, 6)
+	rules_panel.size = Vector2(292, 568)
 	rules_panel.add_theme_stylebox_override("panel", _style_box(Color(0.015, 0.050, 0.034, 0.985), PANEL_BORDER, 2, 10))
 	rules_panel.visible = false
 	rules_layer.add_child(rules_panel)
@@ -362,7 +374,7 @@ func _build_rules_panel() -> void:
 		+ "2 карты руки + 5 общих.\n"
 		+ "Итоговые комбинации открыты.",
 		Vector2(16, 46),
-		Vector2(260, 570),
+		Vector2(260, 520),
 		9,
 		TEXT_DIM
 	)
@@ -423,16 +435,40 @@ func _load_game_settings() -> void:
 		if saved in ["immediate", "after_three"]:
 			game_settings["refill_mode"] = saved
 		var saved_king := int(config.get_value("game", "king_hp", 2))
-		if saved_king != -1 and (saved_king < 2 or saved_king > 10):
+		if saved_king != -1 and (saved_king < 1 or saved_king > 10):
 			saved_king = 2
 		var saved_castle := int(config.get_value("game", "castle_hp", 5))
-		if saved_castle != -1 and (saved_castle < 2 or saved_castle > 10):
+		if saved_castle != -1 and (saved_castle < 1 or saved_castle > 10):
 			saved_castle = 5
+		var saved_damage := String(config.get_value("game", "damage_mode", "move"))
+		if saved_damage in ["move", "action", "both"]:
+			game_settings["damage_mode"] = saved_damage
+		var saved_board := int(config.get_value("game", "board_size", 5))
+		if saved_board not in [5, 6, 7]:
+			saved_board = 5
+		var saved_range := int(config.get_value("game", "cannon_range", 2))
+		if saved_range not in [2, 3, 4]:
+			saved_range = 2
+		var saved_eliminate := int(config.get_value("game", "eliminate_count", 8))
+		saved_eliminate = clamp(saved_eliminate, 0, 15)
+		var saved_protect := int(config.get_value("game", "protect_count", 8))
+		saved_protect = clamp(saved_protect, 0, 15)
 		game_settings["king_hp"] = saved_king
 		game_settings["castle_hp"] = saved_castle
+		game_settings["board_size"] = saved_board
+		game_settings["cannon_range"] = saved_range
+		game_settings["tarot_enabled"] = bool(config.get_value("game", "tarot_enabled", true))
+		game_settings["eliminate_count"] = saved_eliminate
+		game_settings["protect_count"] = saved_protect
 	refill_mode = String(game_settings["refill_mode"])
 	king_hp_choice = int(game_settings.get("king_hp", 2))
 	castle_hp_choice = int(game_settings.get("castle_hp", 5))
+	damage_mode = String(game_settings.get("damage_mode", "move"))
+	board_size_choice = int(game_settings.get("board_size", 5))
+	cannon_range_choice = int(game_settings.get("cannon_range", 2))
+	tarot_enabled = bool(game_settings.get("tarot_enabled", true))
+	eliminate_count_choice = int(game_settings.get("eliminate_count", 8))
+	protect_count_choice = int(game_settings.get("protect_count", 8))
 
 
 func _save_game_settings() -> void:
@@ -441,6 +477,12 @@ func _save_game_settings() -> void:
 	config.set_value("game", "refill_mode", String(game_settings["refill_mode"]))
 	config.set_value("game", "king_hp", int(game_settings.get("king_hp", 2)))
 	config.set_value("game", "castle_hp", int(game_settings.get("castle_hp", 5)))
+	config.set_value("game", "damage_mode", String(game_settings.get("damage_mode", "move")))
+	config.set_value("game", "board_size", int(game_settings.get("board_size", 5)))
+	config.set_value("game", "cannon_range", int(game_settings.get("cannon_range", 2)))
+	config.set_value("game", "tarot_enabled", bool(game_settings.get("tarot_enabled", true)))
+	config.set_value("game", "eliminate_count", int(game_settings.get("eliminate_count", 8)))
+	config.set_value("game", "protect_count", int(game_settings.get("protect_count", 8)))
 	config.save(SETTINGS_PATH)
 
 
@@ -619,15 +661,18 @@ func _apply_server_state(state: Dictionary) -> void:
 	opponent_side = String(state.get("opponent", _other_player(my_side)))
 	var settings_payload = state.get("settings", {})
 	if settings_payload is Dictionary:
-		var mode := String(settings_payload.get("refill_mode", "immediate"))
-		if mode in ["immediate", "after_three"]:
-			match_refill_mode = mode
+		match_cannon_range = int(settings_payload.get("cannon_range", 2))
+		if match_cannon_range not in [2, 3, 4]:
+			match_cannon_range = 2
+	board_size = int(state.get("board_size", 5))
+	if board_size not in [5, 6, 7]:
+		board_size = 5
 	var board_payload = state.get("board", [])
 	board = []
 	if board_payload is Array:
 		for card_payload in board_payload:
 			board.append(_card_from_network(card_payload))
-	while board.size() < BOARD_SIZE * BOARD_SIZE:
+	while board.size() < board_size * board_size:
 		board.append(null)
 
 	var community_payload = state.get("community", [])
@@ -688,6 +733,7 @@ func _apply_server_state(state: Dictionary) -> void:
 
 	current_player = String(state.get("current_player", ""))
 	deck_count = int(state.get("deck_count", 0))
+	discard_count = int(state.get("discard_count", 0))
 	game_over = bool(state.get("game_over", false))
 	if game_over:
 		confirm_exit = false
@@ -724,8 +770,9 @@ func _texture_for_card(card_id: String) -> Texture2D:
 
 
 func _clear_game_view() -> void:
+	board_size = 5
 	board = []
-	for _i in range(BOARD_SIZE * BOARD_SIZE):
+	for _i in range(board_size * board_size):
 		board.append(null)
 	community = [null, null, null, null, null]
 	hands = {"white": [], "black": []}
@@ -736,13 +783,14 @@ func _clear_game_view() -> void:
 	castle_directions = {}
 	community_auras.clear()
 	current_player = ""
-	match_refill_mode = "immediate"
+	match_cannon_range = 2
 	selected_piece_id = ""
 	special_mode = ""
 	pieces_hidden = false
 	game_over = false
 	result = {}
 	deck_count = 0
+	discard_count = 0
 
 
 func _send_json(payload: Dictionary) -> bool:
@@ -897,6 +945,12 @@ func _on_create_match_pressed() -> void:
 	network_state = "idle"
 	show_create_panel = true
 	refill_mode = String(game_settings.get("refill_mode", "immediate"))
+	damage_mode = String(game_settings.get("damage_mode", "move"))
+	board_size_choice = int(game_settings.get("board_size", 5))
+	cannon_range_choice = int(game_settings.get("cannon_range", 2))
+	tarot_enabled = bool(game_settings.get("tarot_enabled", true))
+	eliminate_count_choice = int(game_settings.get("eliminate_count", 8))
+	protect_count_choice = int(game_settings.get("protect_count", 8))
 	king_hp_choice = int(game_settings.get("king_hp", 2))
 	castle_hp_choice = int(game_settings.get("castle_hp", 5))
 	_collapse_rules()
@@ -923,7 +977,7 @@ func _select_refill_mode(mode: String) -> void:
 
 
 func _select_king_hp(value: int) -> void:
-	if value != -1 and (value < 2 or value > 10):
+	if value != -1 and (value < 1 or value > 10):
 		return
 	king_hp_choice = value
 	game_settings["king_hp"] = value
@@ -932,7 +986,7 @@ func _select_king_hp(value: int) -> void:
 
 
 func _select_castle_hp(value: int) -> void:
-	if value != -1 and (value < 2 or value > 10):
+	if value != -1 and (value < 1 or value > 10):
 		return
 	castle_hp_choice = value
 	game_settings["castle_hp"] = value
@@ -940,8 +994,87 @@ func _select_castle_hp(value: int) -> void:
 	_render()
 
 
+func _select_damage_mode(mode: String) -> void:
+	if mode not in ["move", "action", "both"]:
+		return
+	damage_mode = mode
+	game_settings["damage_mode"] = mode
+	_save_game_settings()
+	_render()
+
+
+func _select_board_size(value: int) -> void:
+	if value not in [5, 6, 7]:
+		return
+	board_size_choice = value
+	game_settings["board_size"] = value
+	_save_game_settings()
+	_render()
+
+
+func _select_cannon_range(value: int) -> void:
+	if value not in [2, 3, 4]:
+		return
+	cannon_range_choice = value
+	game_settings["cannon_range"] = value
+	_save_game_settings()
+	_render()
+
+
+func _select_tarot(value: bool) -> void:
+	tarot_enabled = value
+	game_settings["tarot_enabled"] = value
+	_save_game_settings()
+	_render()
+
+
+func _select_eliminate_count(value: int) -> void:
+	if value < 0 or value > 15:
+		return
+	eliminate_count_choice = value
+	game_settings["eliminate_count"] = value
+	_save_game_settings()
+	_render()
+
+
+func _select_protect_count(value: int) -> void:
+	if value < 0 or value > 15:
+		return
+	protect_count_choice = value
+	game_settings["protect_count"] = value
+	_save_game_settings()
+	_render()
+
+
+func _main_deck_count() -> int:
+	return 52 + eliminate_count_choice + protect_count_choice
+
+
+func _required_main_deck_count() -> int:
+	return board_size_choice * board_size_choice + 8
+
+
+func _create_settings_error() -> String:
+	var available := _main_deck_count()
+	var required := _required_main_deck_count()
+	if available < required:
+		return (
+			"Некорректные настройки: для поля %d×%d нужно минимум %d карт в основной колоде, сейчас %d."
+			% [board_size_choice, board_size_choice, required, available]
+		)
+	return ""
+
+
 func _confirm_create_match() -> void:
+	if not _create_settings_error().is_empty():
+		return
 	game_settings["refill_mode"] = refill_mode
+	game_settings["damage_mode"] = damage_mode
+	game_settings["board_size"] = board_size_choice
+	game_settings["cannon_range"] = cannon_range_choice
+	game_settings["tarot_enabled"] = tarot_enabled
+	game_settings["eliminate_count"] = eliminate_count_choice
+	game_settings["protect_count"] = protect_count_choice
 	game_settings["king_hp"] = king_hp_choice
 	game_settings["castle_hp"] = castle_hp_choice
 	_save_game_settings()
@@ -949,6 +1082,12 @@ func _confirm_create_match() -> void:
 		"type": "create_match",
 		"settings": {
 			"refill_mode": refill_mode,
+			"damage_mode": damage_mode,
+			"board_size": board_size_choice,
+			"cannon_range": cannon_range_choice,
+			"tarot_enabled": tarot_enabled,
+			"eliminate_count": eliminate_count_choice,
+			"protect_count": protect_count_choice,
 			"king_hp": null if king_hp_choice == -1 else king_hp_choice,
 			"castle_hp": null if castle_hp_choice == -1 else castle_hp_choice,
 		},
@@ -1109,11 +1248,14 @@ func _protected_cells(player: String) -> Array[Vector2i]:
 		direction_key = "nw"
 	var direction: Vector2i = CASTLE_DIRECTION_CELLS[direction_key]
 
-	# Две клетки по бокам и одна по диагонали в сторону стрелки.
-	for offset in [Vector2i(direction.x, 0), Vector2i(0, direction.y), direction]:
-		var target: Vector2i = castle_cell + offset
-		if _in_bounds(target):
-			result.append(target)
+	# Квадрат N×N, где пушка стоит в углу и стреляет по диагонали.
+	for dx in range(match_cannon_range):
+		for dy in range(match_cannon_range):
+			if dx == 0 and dy == 0:
+				continue
+			var target: Vector2i = castle_cell + Vector2i(direction.x * dx, direction.y * dy)
+			if _in_bounds(target):
+				result.append(target)
 	return result
 
 
@@ -1145,24 +1287,29 @@ func _is_occupied(cell: Vector2i, except_piece_id := "") -> bool:
 
 
 func _in_bounds(cell: Vector2i) -> bool:
-	return cell.x >= 0 and cell.x < BOARD_SIZE and cell.y >= 0 and cell.y < BOARD_SIZE
+	return cell.x >= 0 and cell.x < board_size and cell.y >= 0 and cell.y < board_size
 
 
 func _cell_index(cell: Vector2i) -> int:
-	return cell.y * BOARD_SIZE + cell.x
+	return cell.y * board_size + cell.x
 
 
 func _display_cell(cell: Vector2i) -> Vector2i:
 	if my_side == "black":
-		return Vector2i(BOARD_SIZE - 1 - cell.x, BOARD_SIZE - 1 - cell.y)
+		return Vector2i(board_size - 1 - cell.x, board_size - 1 - cell.y)
 	return cell
+
+
+func _board_cell_size() -> float:
+	return BOARD_RECT.size.x / float(board_size)
 
 
 func _board_cell_center(cell: Vector2i) -> Vector2:
 	var shown := _display_cell(cell)
+	var cell_size := _board_cell_size()
 	return BOARD_RECT.position + Vector2(
-		(shown.x + 0.5) * BOARD_CELL,
-		(shown.y + 0.5) * BOARD_CELL
+		(shown.x + 0.5) * cell_size,
+		(shown.y + 0.5) * cell_size
 	)
 
 
@@ -1200,12 +1347,13 @@ func _render_board() -> void:
 	var own_protected := black_protected if my_side == "black" else white_protected
 	var enemy_protected := white_protected if my_side == "black" else black_protected
 
-	for y in range(BOARD_SIZE):
-		for x in range(BOARD_SIZE):
+	var cell_px := _board_cell_size()
+	for y in range(board_size):
+		for x in range(board_size):
 			var cell := Vector2i(x, y)
 			var shown_cell := _display_cell(cell)
-			var cell_pos := BOARD_RECT.position + Vector2(shown_cell.x * BOARD_CELL, shown_cell.y * BOARD_CELL)
-			var cell_size := Vector2(BOARD_CELL, BOARD_CELL)
+			var cell_pos := BOARD_RECT.position + Vector2(shown_cell.x * cell_px, shown_cell.y * cell_px)
+			var cell_size := Vector2(cell_px, cell_px)
 			var holder := Control.new()
 			holder.position = cell_pos
 			holder.size = cell_size
@@ -1621,7 +1769,7 @@ func _draw_lobby_overlay() -> void:
 
 	var panel := Panel.new()
 	panel.position = Vector2(232, 120)
-	panel.size = Vector2(560, 330)
+	panel.size = Vector2(560, 300)
 	panel.add_theme_stylebox_override("panel", _style_box(Color(0.025, 0.070, 0.048, 0.98), PANEL_BORDER, 2, 14))
 	overlay_layer.add_child(panel)
 
@@ -1647,80 +1795,160 @@ func _draw_lobby_overlay() -> void:
 	find_button.add_theme_font_size_override("font_size", 16)
 	find_button.pressed.connect(_on_find_match_pressed)
 
-	var mode_text := "сразу после ухода с пустой клетки" if refill_mode == "immediate" else "после 3 общих карт"
-	_label(panel, "Последние настройки: " + mode_text + ".", Vector2(40, 240), Vector2(480, 22), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
-	_label(panel, "Здоровье: фигура " + _hp_choice_text(king_hp_choice) + ", пушка " + _hp_choice_text(castle_hp_choice) + ".", Vector2(40, 264), Vector2(480, 22), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
-	_label(panel, "Выбор сервера сохраняется для следующих запусков.", Vector2(40, 294), Vector2(480, 20), 10, Color(0.60, 0.66, 0.58), HORIZONTAL_ALIGNMENT_CENTER)
-
-
-func _hp_choice_text(value: int) -> String:
-	return "∞" if value == -1 else str(value)
+	_label(panel, "Выбор сервера сохраняется для следующих запусков.", Vector2(40, 246), Vector2(480, 20), 10, Color(0.60, 0.66, 0.58), HORIZONTAL_ALIGNMENT_CENTER)
 
 
 func _draw_create_match_overlay() -> void:
 	var dim := ColorRect.new()
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	dim.color = Color(0.005, 0.012, 0.008, 0.80)
+	dim.color = Color(0.005, 0.012, 0.008, 0.82)
 	dim.mouse_filter = Control.MOUSE_FILTER_STOP
 	overlay_layer.add_child(dim)
 
 	var panel := Panel.new()
-	panel.position = Vector2(140, 20)
-	panel.size = Vector2(744, 600)
+	panel.position = Vector2(22, 6)
+	panel.size = Vector2(980, 560)
 	panel.add_theme_stylebox_override("panel", _style_box(Color(0.025, 0.070, 0.048, 0.99), PANEL_BORDER, 2, 14))
 	overlay_layer.add_child(panel)
 
-	_label(panel, "СОЗДАТЬ МАТЧ", Vector2(0, 12), Vector2(744, 34), 25, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
-	_label(panel, "Настройки запомнятся для следующего создания.", Vector2(40, 48), Vector2(664, 22), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, "СОЗДАТЬ МАТЧ", Vector2(0, 0), Vector2(980, 30), 24, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, "Настройки запомнятся для следующего создания.", Vector2(40, 28), Vector2(900, 18), 11, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
 
-	_label(panel, "ВОСПОЛНЕНИЕ ПУСТЫХ КЛЕТОК", Vector2(30, 78), Vector2(684, 22), 13, TEXT_MAIN)
-
+	# Левая колонка.
+	_label(panel, "ВОСПОЛНЕНИЕ ПУСТЫХ КЛЕТОК", Vector2(24, 52), Vector2(450, 18), 12, TEXT_MAIN)
 	refill_mode_buttons = {}
-	var immediate_button := _make_button(panel, "СРАЗУ ПОСЛЕ УХОДА ФИГУРЫ", Vector2(30, 104), Vector2(684, 34))
-	immediate_button.add_theme_font_size_override("font_size", 12)
+	var immediate_button := _make_button(panel, "СРАЗУ ПОСЛЕ УХОДА", Vector2(24, 72), Vector2(220, 28))
+	immediate_button.add_theme_font_size_override("font_size", 10)
 	immediate_button.pressed.connect(_select_refill_mode.bind("immediate"))
 	refill_mode_buttons["immediate"] = immediate_button
-	_label(panel, "Пустая клетка заполняется новой картой сразу, как только фигура ушла.", Vector2(42, 140), Vector2(660, 18), 11, TEXT_DIM)
-
-	var after_three_button := _make_button(panel, "ПОСЛЕ 3 ОБЩИХ КАРТ", Vector2(30, 164), Vector2(684, 34))
-	after_three_button.add_theme_font_size_override("font_size", 12)
+	var after_three_button := _make_button(panel, "ПОСЛЕ 3 ОБЩИХ КАРТ", Vector2(254, 72), Vector2(220, 28))
+	after_three_button.add_theme_font_size_override("font_size", 10)
 	after_three_button.pressed.connect(_select_refill_mode.bind("after_three"))
 	refill_mode_buttons["after_three"] = after_three_button
-	_label(panel, "При третьей общей карте заполняются все пустые клетки поля.", Vector2(42, 200), Vector2(660, 18), 11, TEXT_DIM)
-	_label(panel, "Клетки, занятые фигурами и пушками, пропускаются.", Vector2(42, 216), Vector2(660, 18), 11, TEXT_DIM)
 	_style_choice_buttons(refill_mode_buttons, refill_mode)
+	var refill_text := "Пустая клетка заполняется сразу после ухода фигуры."
+	if refill_mode == "after_three":
+		refill_text = "При третьей общей карте заполняются все пустые клетки без фигур и пушек."
+	_label(panel, refill_text, Vector2(24, 104), Vector2(450, 16), 9, TEXT_DIM)
 
-	_label(panel, "ЗДОРОВЬЕ ФИГУРЫ И ПУШКИ", Vector2(30, 248), Vector2(684, 22), 13, TEXT_MAIN)
-	_label(panel, "Сколько ударов выдерживает каждая единица. ∞ — без ограничений.", Vector2(30, 270), Vector2(684, 18), 11, TEXT_DIM)
+	_label(panel, "НАНЕСЕНИЕ УРОНА", Vector2(24, 126), Vector2(450, 18), 12, TEXT_MAIN)
+	damage_mode_buttons = {}
+	var move_damage_button := _make_button(panel, "ВХОД В ЗОНУ", Vector2(24, 146), Vector2(144, 28))
+	move_damage_button.add_theme_font_size_override("font_size", 9)
+	move_damage_button.pressed.connect(_select_damage_mode.bind("move"))
+	damage_mode_buttons["move"] = move_damage_button
+	var action_damage_button := _make_button(panel, "ДЕЙСТВИЕ С КАРТОЙ", Vector2(176, 146), Vector2(144, 28))
+	action_damage_button.add_theme_font_size_override("font_size", 9)
+	action_damage_button.pressed.connect(_select_damage_mode.bind("action"))
+	damage_mode_buttons["action"] = action_damage_button
+	var both_damage_button := _make_button(panel, "ОБА ВАРИАНТА", Vector2(328, 146), Vector2(144, 28))
+	both_damage_button.add_theme_font_size_override("font_size", 9)
+	both_damage_button.pressed.connect(_select_damage_mode.bind("both"))
+	damage_mode_buttons["both"] = both_damage_button
+	_style_choice_buttons(damage_mode_buttons, damage_mode)
+	var damage_text := "Урон только при входе на клетку, защищённую чужой пушкой."
+	if damage_mode == "action":
+		damage_text = "Урон только при действии с картой на защищённой клетке. Ходить можно свободно."
+	elif damage_mode == "both":
+		damage_text = "Урон и при входе на защищённую клетку, и при действии с картой на ней."
+	_label(panel, damage_text, Vector2(24, 178), Vector2(450, 16), 9, TEXT_DIM)
 
-	_label(panel, "ФИГУРА", Vector2(30, 294), Vector2(100, 24), 12, TEXT_MAIN)
+	_label(panel, "КАРТЫ ТАРО", Vector2(24, 198), Vector2(450, 18), 12, TEXT_MAIN)
+	tarot_buttons = {}
+	var tarot_yes := _make_button(panel, "ИСПОЛЬЗОВАТЬ", Vector2(24, 218), Vector2(220, 28))
+	tarot_yes.add_theme_font_size_override("font_size", 10)
+	tarot_yes.pressed.connect(_select_tarot.bind(true))
+	tarot_buttons[true] = tarot_yes
+	var tarot_no := _make_button(panel, "БЕЗ ТАРО", Vector2(254, 218), Vector2(220, 28))
+	tarot_no.add_theme_font_size_override("font_size", 10)
+	tarot_no.pressed.connect(_select_tarot.bind(false))
+	tarot_buttons[false] = tarot_no
+	_style_choice_buttons(tarot_buttons, tarot_enabled)
+	_label(panel, "Если выключено, таро не замешиваются и не появляются на поле.", Vector2(24, 250), Vector2(450, 16), 9, TEXT_DIM)
+
+	_label(panel, "РАЗМЕР ПОЛЯ", Vector2(24, 270), Vector2(450, 18), 12, TEXT_MAIN)
+	board_size_buttons = {}
+	for value in [5, 6, 7]:
+		var idx := board_size_buttons.size()
+		var button := _make_button(panel, "%d×%d" % [value, value], Vector2(24 + idx * 108, 290), Vector2(100, 28))
+		button.add_theme_font_size_override("font_size", 10)
+		button.pressed.connect(_select_board_size.bind(value))
+		board_size_buttons[value] = button
+	_style_choice_buttons(board_size_buttons, board_size_choice)
+	_label(panel, "Фигуры и пушки всегда стартуют на расстоянии 1 от углов.", Vector2(24, 322), Vector2(450, 16), 9, TEXT_DIM)
+
+	_label(panel, "ДАЛЬНОСТЬ ПУШКИ", Vector2(24, 342), Vector2(450, 18), 12, TEXT_MAIN)
+	cannon_range_buttons = {}
+	for value in [2, 3, 4]:
+		var idx := cannon_range_buttons.size()
+		var button := _make_button(panel, "%d×%d" % [value, value], Vector2(24 + idx * 108, 362), Vector2(100, 28))
+		button.add_theme_font_size_override("font_size", 10)
+		button.pressed.connect(_select_cannon_range.bind(value))
+		cannon_range_buttons[value] = button
+	_style_choice_buttons(cannon_range_buttons, cannon_range_choice)
+	_label(panel, "Пушка контролирует квадрат %d×%d и стоит в его углу." % [cannon_range_choice, cannon_range_choice], Vector2(24, 394), Vector2(450, 16), 9, TEXT_DIM)
+
+	# Правая колонка.
+	_label(panel, "ЗДОРОВЬЕ", Vector2(500, 52), Vector2(456, 18), 12, TEXT_MAIN)
+	_label(panel, "ФИГУРА", Vector2(500, 74), Vector2(100, 16), 10, TEXT_MAIN)
 	king_hp_buttons = {}
-	for value in [2, 3, 4, 5, 6, 7, 8, 9, 10, -1]:
-		var index := king_hp_buttons.size()
+	for value in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, -1]:
+		var idx := king_hp_buttons.size()
 		var caption := "∞" if value == -1 else str(value)
-		var button := _make_button(panel, caption, Vector2(30 + index * 66, 316), Vector2(60, 28))
-		button.add_theme_font_size_override("font_size", 11)
+		var button := _make_button(panel, caption, Vector2(506 + idx * 39, 94), Vector2(36, 24))
+		button.add_theme_font_size_override("font_size", 8)
 		button.pressed.connect(_select_king_hp.bind(value))
 		king_hp_buttons[value] = button
 	_style_choice_buttons(king_hp_buttons, king_hp_choice)
 
-	_label(panel, "ПУШКА", Vector2(30, 354), Vector2(100, 24), 12, TEXT_MAIN)
+	_label(panel, "ПУШКА", Vector2(500, 128), Vector2(100, 16), 10, TEXT_MAIN)
 	castle_hp_buttons = {}
-	for value in [2, 3, 4, 5, 6, 7, 8, 9, 10, -1]:
-		var index := castle_hp_buttons.size()
+	for value in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, -1]:
+		var idx := castle_hp_buttons.size()
 		var caption := "∞" if value == -1 else str(value)
-		var button := _make_button(panel, caption, Vector2(30 + index * 66, 376), Vector2(60, 28))
-		button.add_theme_font_size_override("font_size", 11)
+		var button := _make_button(panel, caption, Vector2(506 + idx * 39, 148), Vector2(36, 24))
+		button.add_theme_font_size_override("font_size", 8)
 		button.pressed.connect(_select_castle_hp.bind(value))
 		castle_hp_buttons[value] = button
 	_style_choice_buttons(castle_hp_buttons, castle_hp_choice)
+	_label(panel, "Пушка, став фигурой, сохраняет текущее здоровье (не выше максимума фигуры).", Vector2(500, 182), Vector2(456, 16), 9, TEXT_DIM)
 
-	_label(panel, "Если фигура погибает, пушка становится фигурой и сохраняет своё текущее здоровье (не выше максимума фигуры).", Vector2(30, 420), Vector2(684, 18), 11, TEXT_DIM)
+	_label(panel, "ОСОБЫЕ КАРТЫ В КОЛОДЕ", Vector2(500, 210), Vector2(456, 18), 12, TEXT_MAIN)
+	_label(panel, "ЛИКВИДАЦИИ", Vector2(500, 232), Vector2(120, 16), 10, TEXT_MAIN)
+	eliminate_count_buttons = {}
+	for value in range(16):
+		var button := _make_button(panel, str(value), Vector2(506 + value * 26, 252), Vector2(24, 24))
+		button.add_theme_font_size_override("font_size", 8)
+		button.pressed.connect(_select_eliminate_count.bind(value))
+		eliminate_count_buttons[value] = button
+	_style_choice_buttons(eliminate_count_buttons, eliminate_count_choice)
 
-	var cancel_button := _make_button(panel, "ОТМЕНА", Vector2(120, 500), Vector2(220, 42))
+	_label(panel, "ЗАЩИТЫ", Vector2(500, 286), Vector2(120, 16), 10, TEXT_MAIN)
+	protect_count_buttons = {}
+	for value in range(16):
+		var button := _make_button(panel, str(value), Vector2(506 + value * 26, 306), Vector2(24, 24))
+		button.add_theme_font_size_override("font_size", 8)
+		button.pressed.connect(_select_protect_count.bind(value))
+		protect_count_buttons[value] = button
+	_style_choice_buttons(protect_count_buttons, protect_count_choice)
+	_label(panel, "Сумма ликвидаций и защит влияет на достаточность основной колоды.", Vector2(500, 340), Vector2(456, 16), 9, TEXT_DIM)
+
+	var settings_error := _create_settings_error()
+	var error_color := Color(1.0, 0.45, 0.40)
+	var validation_text := "Настройки корректны."
+	if not settings_error.is_empty():
+		validation_text = settings_error
+		error_color = Color(1.0, 0.42, 0.36)
+	else:
+		error_color = Color(0.62, 0.82, 0.58)
+	_label(panel, validation_text, Vector2(24, 448), Vector2(932, 18), 10, error_color, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, "Основная колода: %d карт. Требуется: %d." % [_main_deck_count(), _required_main_deck_count()], Vector2(24, 466), Vector2(932, 16), 9, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+
+	var cancel_button := _make_button(panel, "ОТМЕНА", Vector2(250, 492), Vector2(220, 40))
 	cancel_button.pressed.connect(_on_cancel_create_pressed)
-	var create_button := _make_button(panel, "СОЗДАТЬ И ЖДАТЬ", Vector2(404, 500), Vector2(220, 42))
+	var create_button := _make_button(panel, "СОЗДАТЬ И ЖДАТЬ", Vector2(510, 492), Vector2(220, 40))
 	create_button.add_theme_font_size_override("font_size", 13)
+	create_button.disabled = not settings_error.is_empty()
 	create_button.pressed.connect(_confirm_create_match)
 
 
@@ -1965,10 +2193,7 @@ func _update_status() -> void:
 		if card != null:
 			filled += 1
 	table_label.text = "Общие карты: %d / 5" % filled
-	deck_label.text = "В колоде: %d · %s" % [
-		deck_count,
-		"сразу" if match_refill_mode == "immediate" else "после 3 карт",
-	]
+	deck_label.text = "В колоде: %d · сброс: %d" % [deck_count, discard_count]
 
 	var king_card = _card_under_piece(my_side + "_king")
 	var tarot_ready := king_card != null and String(king_card.get("kind", "card")) == "tarot"
