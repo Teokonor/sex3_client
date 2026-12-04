@@ -8,22 +8,6 @@ const GLOBAL_SERVER_URL := "ws://176.53.245.145:3322/ws"
 const SETTINGS_PATH := "user://settings.cfg"
 const EMPTY_FIELD_TEXTURE := preload("res://sprites/cards/m_0.png")
 
-const SUITS := ["c", "d", "h", "s"]
-const RANK_FILE := {
-	2: "2",
-	3: "3",
-	4: "4",
-	5: "5",
-	6: "6",
-	7: "7",
-	8: "8",
-	9: "9",
-	10: "10",
-	11: "j",
-	12: "q",
-	13: "k",
-	14: "a",
-}
 const RANK_LABEL := {
 	2: "2",
 	3: "3",
@@ -89,7 +73,6 @@ const QUEEN_DIRECTIONS := [
 	Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
 	Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1),
 ]
-const HP_MAX := 2
 const PROTECTED_BLUE := Color(0.30, 0.64, 1.0, 0.26)
 const PROTECTED_RED := Color(1.0, 0.30, 0.28, 0.24)
 const PROTECTED_BOTH := Color(0.76, 0.38, 0.88, 0.25)
@@ -136,9 +119,12 @@ var community: Array = [null, null, null, null, null]
 var hands: Dictionary = {"white": [], "black": []}
 var pieces: Dictionary = {}
 var king_hp := {"white": 0, "black": 0}
+var castle_hp := {"white": 0, "black": 0}
+var hp_max := {"king": 2, "castle": 5}
 var castle_directions := {}
 var community_auras: Array[int] = []
 var current_player := ""
+var match_refill_mode := "immediate"
 var selected_piece_id := ""
 var special_mode := ""
 var pieces_hidden := false
@@ -150,9 +136,18 @@ var opponent_side := ""
 var network_state := "idle"
 var server_error := ""
 var socket: WebSocketPeer = null
-var pending_find := false
+var pending_request: Dictionary = {}
 var pending_action := false
 var confirm_exit := false
+var show_create_panel := false
+var search_role := ""
+var game_settings := {"refill_mode": "immediate"}
+var refill_mode := "immediate"
+var refill_mode_buttons: Dictionary = {}
+var king_hp_choice := 2
+var castle_hp_choice := 5
+var king_hp_buttons: Dictionary = {}
+var castle_hp_buttons: Dictionary = {}
 var server_mode := "global"
 var server_url := GLOBAL_SERVER_URL
 var card_texture_cache: Dictionary = {}
@@ -177,8 +172,14 @@ var server_local_button: Button
 var server_global_button: Button
 var own_hand_label: Label
 var opponent_info_label: Label
-var own_hearts_label: Label
-var opponent_hearts_label: Label
+var own_king_icon: TextureRect
+var own_castle_icon: TextureRect
+var opponent_king_icon: TextureRect
+var opponent_castle_icon: TextureRect
+var own_king_hearts_label: Label
+var own_castle_hearts_label: Label
+var opponent_king_hearts_label: Label
+var opponent_castle_hearts_label: Label
 var rules_button: Button
 var rules_panel: Panel
 var rules_expanded := false
@@ -188,6 +189,7 @@ var piece_material: ShaderMaterial
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_load_server_setting()
+	_load_game_settings()
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("--server="):
 			server_url = argument.substr("--server=".length())
@@ -267,9 +269,7 @@ func _build_static_ui() -> void:
 	opponent_info_label = _label(ui_layer, "СОПЕРНИК", Vector2(250, 31), Vector2(165, 24), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 	own_hand_label = _label(ui_layer, "ВАША РУКА", Vector2(250, 514), Vector2(165, 24), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 
-	opponent_hearts_label = _label(ui_layer, "", Vector2(584, 31), Vector2(110, 26), 18, HEART_COLOR)
-	own_hearts_label = _label(ui_layer, "", Vector2(584, 509), Vector2(110, 26), 18, HEART_COLOR)
-
+	_build_hp_display()
 	_build_status_panel()
 	_build_rules_panel()
 
@@ -287,6 +287,30 @@ func _build_static_ui() -> void:
 
 	action_button = _make_button(ui_layer, "НОВАЯ ИГРА", Vector2(710, 528), Vector2(292, 36))
 	action_button.pressed.connect(_on_main_action_pressed)
+
+
+func _build_hp_display() -> void:
+	opponent_king_icon = _make_hp_icon(Vector2(524, 0))
+	opponent_castle_icon = _make_hp_icon(Vector2(620, 0))
+	opponent_king_hearts_label = _label(ui_layer, "", Vector2(493, 28), Vector2(90, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
+	opponent_castle_hearts_label = _label(ui_layer, "", Vector2(589, 28), Vector2(90, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
+
+	own_king_icon = _make_hp_icon(Vector2(524, 488))
+	own_castle_icon = _make_hp_icon(Vector2(620, 488))
+	own_king_hearts_label = _label(ui_layer, "", Vector2(493, 516), Vector2(90, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
+	own_castle_hearts_label = _label(ui_layer, "", Vector2(589, 516), Vector2(90, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
+
+
+func _make_hp_icon(position: Vector2) -> TextureRect:
+	var icon := TextureRect.new()
+	icon.position = position
+	icon.size = Vector2(28, 28)
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	icon.material = piece_material
+	ui_layer.add_child(icon)
+	return icon
 
 
 func _build_status_panel() -> void:
@@ -310,7 +334,7 @@ func _build_rules_panel() -> void:
 
 	rules_panel = Panel.new()
 	rules_panel.position = Vector2(710, 18)
-	rules_panel.size = Vector2(292, 546)
+	rules_panel.size = Vector2(292, 610)
 	rules_panel.add_theme_stylebox_override("panel", _style_box(Color(0.015, 0.050, 0.034, 0.985), PANEL_BORDER, 2, 10))
 	rules_panel.visible = false
 	rules_layer.add_child(rules_panel)
@@ -339,26 +363,31 @@ func _build_rules_panel() -> void:
 		+ "Синяя аура снимается при ликвидации.\n\n"
 		+ "«Скрыть фигуры» показывает карты\n"
 		+ "под фигурами, пока кнопка нажата.\n\n"
-		+ "У фигуры 2 ♥. Без жизней пушка\n"
-		+ "становится фигурой с 2 ♥.\n"
-		+ "Потом фигуры исчезают.\n\n"
+		+ "Таро: встаньте на карту и сбросьте\n"
+		+ "её кнопкой «Сбросить таро».\n\n"
+		+ "Здоровье фигуры и пушки задаётся\n"
+		+ "при создании матча. Если фигура\n"
+		+ "гибнет, пушка становится фигурой\n"
+		+ "и сохраняет своё здоровье.\n\n"
 		+ "5 общих карт — вскрытие:\n"
 		+ "2 карты руки + 5 общих.\n"
 		+ "Итоговые комбинации открыты.",
 		Vector2(16, 46),
-		Vector2(260, 480),
-		10,
+		Vector2(260, 570),
+		9,
 		TEXT_DIM
 	)
 	rules.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	rules.vertical_alignment = VERTICAL_ALIGNMENT_TOP
 	rules.clip_text = true
+	rules.add_theme_constant_override("line_spacing", -3)
 
 
 func _toggle_rules() -> void:
 	rules_expanded = not rules_expanded
 	rules_panel.visible = rules_expanded
 	rules_button.visible = not rules_expanded
+	_render()
 
 
 func _collapse_rules() -> void:
@@ -393,7 +422,36 @@ func _load_server_setting() -> void:
 
 func _save_server_setting() -> void:
 	var config := ConfigFile.new()
+	config.load(SETTINGS_PATH)
 	config.set_value("network", "mode", server_mode)
+	config.save(SETTINGS_PATH)
+
+
+func _load_game_settings() -> void:
+	var config := ConfigFile.new()
+	if config.load(SETTINGS_PATH) == OK:
+		var saved := String(config.get_value("game", "refill_mode", "immediate"))
+		if saved in ["immediate", "after_three"]:
+			game_settings["refill_mode"] = saved
+		var saved_king := int(config.get_value("game", "king_hp", 2))
+		if saved_king != -1 and (saved_king < 2 or saved_king > 10):
+			saved_king = 2
+		var saved_castle := int(config.get_value("game", "castle_hp", 5))
+		if saved_castle != -1 and (saved_castle < 2 or saved_castle > 10):
+			saved_castle = 5
+		game_settings["king_hp"] = saved_king
+		game_settings["castle_hp"] = saved_castle
+	refill_mode = String(game_settings["refill_mode"])
+	king_hp_choice = int(game_settings.get("king_hp", 2))
+	castle_hp_choice = int(game_settings.get("castle_hp", 5))
+
+
+func _save_game_settings() -> void:
+	var config := ConfigFile.new()
+	config.load(SETTINGS_PATH)
+	config.set_value("game", "refill_mode", String(game_settings["refill_mode"]))
+	config.set_value("game", "king_hp", int(game_settings.get("king_hp", 2)))
+	config.set_value("game", "castle_hp", int(game_settings.get("castle_hp", 5)))
 	config.save(SETTINGS_PATH)
 
 
@@ -443,10 +501,12 @@ func _update_server_buttons() -> void:
 		button.add_theme_stylebox_override("disabled", _style_box(Color(0.025, 0.06, 0.045, 0.72), border, 1, 6))
 
 
-func _start_matchmaking() -> void:
+func _start_matchmaking(request: Dictionary) -> void:
 	server_error = ""
 	pending_action = false
 	confirm_exit = false
+	show_create_panel = false
+	search_role = ""
 	game_over = false
 	_collapse_rules()
 	result = {}
@@ -454,40 +514,41 @@ func _start_matchmaking() -> void:
 	opponent_side = ""
 	_clear_game_view()
 	network_state = "connecting"
+	pending_request = request.duplicate(true)
 	_render()
 
 	if socket != null:
 		var ready_state := socket.get_ready_state()
 		if ready_state == WebSocketPeer.STATE_OPEN:
-			_send_find_match()
+			_send_pending_request()
 			return
 		if ready_state == WebSocketPeer.STATE_CONNECTING:
-			pending_find = true
 			return
 		socket.close()
 		socket = null
 
 	socket = WebSocketPeer.new()
-	pending_find = true
 	var connect_error := socket.connect_to_url(server_url)
 	if connect_error != OK:
 		socket = null
-		pending_find = false
+		pending_request = {}
 		network_state = "error"
 		server_error = "Не удалось подключиться к серверу."
 		_render()
 
 
-func _send_find_match() -> void:
+func _send_pending_request() -> void:
 	if socket == null or socket.get_ready_state() != WebSocketPeer.STATE_OPEN:
-		pending_find = true
+		return
+	if pending_request.is_empty():
 		return
 
-	pending_find = false
-	var send_error := socket.send_text(JSON.stringify({"type": "find_match"}))
+	var request := pending_request
+	pending_request = {}
+	var send_error := socket.send_text(JSON.stringify(request))
 	if send_error != OK:
 		network_state = "error"
-		server_error = "Не удалось отправить запрос поиска."
+		server_error = "Не удалось отправить запрос на матч."
 		_render()
 		return
 
@@ -496,9 +557,10 @@ func _send_find_match() -> void:
 
 
 func _cancel_search() -> void:
-	pending_find = false
+	pending_request = {}
 	pending_action = false
 	confirm_exit = false
+	show_create_panel = false
 	if socket != null:
 		if socket.get_ready_state() == WebSocketPeer.STATE_OPEN:
 			_send_json({"type": "cancel_search"})
@@ -506,6 +568,7 @@ func _cancel_search() -> void:
 			socket.close()
 			socket = null
 	network_state = "idle"
+	search_role = ""
 	my_side = ""
 	opponent_side = ""
 	_clear_game_view()
@@ -524,14 +587,14 @@ func _poll_network() -> void:
 			var packet := socket.get_packet()
 			if socket.was_string_packet():
 				_handle_server_text(packet.get_string_from_utf8())
-		if pending_find:
-			_send_find_match()
+		if not pending_request.is_empty():
+			_send_pending_request()
 	elif ready_state == WebSocketPeer.STATE_CLOSED:
 		if network_state != "idle" and network_state != "error":
 			network_state = "error"
 			server_error = "Соединение с сервером потеряно."
 			pending_action = false
-			pending_find = false
+			pending_request = {}
 			_render()
 		socket = null
 
@@ -548,6 +611,7 @@ func _handle_server_text(text: String) -> void:
 			pass
 		"searching":
 			network_state = "searching"
+			search_role = String(message.get("role", search_role))
 			pending_action = false
 			_render()
 		"match_found", "state":
@@ -577,7 +641,11 @@ func _handle_server_text(text: String) -> void:
 func _apply_server_state(state: Dictionary) -> void:
 	my_side = String(state.get("you", ""))
 	opponent_side = String(state.get("opponent", _other_player(my_side)))
-
+	var settings_payload = state.get("settings", {})
+	if settings_payload is Dictionary:
+		var mode := String(settings_payload.get("refill_mode", "immediate"))
+		if mode in ["immediate", "after_three"]:
+			match_refill_mode = mode
 	var board_payload = state.get("board", [])
 	board = []
 	if board_payload is Array:
@@ -616,9 +684,20 @@ func _apply_server_state(state: Dictionary) -> void:
 
 	var hp_payload = state.get("hp", {})
 	king_hp = {
-		"white": int(hp_payload.get("white", 0)) if hp_payload is Dictionary else 0,
-		"black": int(hp_payload.get("black", 0)) if hp_payload is Dictionary else 0,
+		"white": _hp_value(hp_payload.get("white", 0) if hp_payload is Dictionary else 0, 0),
+		"black": _hp_value(hp_payload.get("black", 0) if hp_payload is Dictionary else 0, 0),
 	}
+	var castle_hp_payload = state.get("castle_hp", {})
+	castle_hp = {
+		"white": _hp_value(castle_hp_payload.get("white", 0) if castle_hp_payload is Dictionary else 0, 0),
+		"black": _hp_value(castle_hp_payload.get("black", 0) if castle_hp_payload is Dictionary else 0, 0),
+	}
+	var hp_max_payload = state.get("hp_max", {})
+	if hp_max_payload is Dictionary:
+		hp_max = {
+			"king": _hp_value(hp_max_payload.get("king", 2), 2),
+			"castle": _hp_value(hp_max_payload.get("castle", 5), 5),
+		}
 
 	hands = {"white": [], "black": []}
 	var hand_payload = state.get("hand", [])
@@ -676,9 +755,12 @@ func _clear_game_view() -> void:
 	hands = {"white": [], "black": []}
 	pieces = {}
 	king_hp = {"white": 0, "black": 0}
+	castle_hp = {"white": 0, "black": 0}
+	hp_max = {"king": 2, "castle": 5}
 	castle_directions = {}
 	community_auras.clear()
 	current_player = ""
+	match_refill_mode = "immediate"
 	selected_piece_id = ""
 	special_mode = ""
 	pieces_hidden = false
@@ -832,7 +914,69 @@ func _on_main_action_pressed() -> void:
 
 
 func _on_new_game_pressed() -> void:
-	_start_matchmaking()
+	_enter_lobby()
+
+
+func _on_create_match_pressed() -> void:
+	network_state = "idle"
+	show_create_panel = true
+	refill_mode = String(game_settings.get("refill_mode", "immediate"))
+	king_hp_choice = int(game_settings.get("king_hp", 2))
+	castle_hp_choice = int(game_settings.get("castle_hp", 5))
+	_collapse_rules()
+	_render()
+
+
+func _on_find_match_pressed() -> void:
+	show_create_panel = false
+	_start_matchmaking({"type": "find_match"})
+
+
+func _on_cancel_create_pressed() -> void:
+	show_create_panel = false
+	_render()
+
+
+func _select_refill_mode(mode: String) -> void:
+	if mode != "immediate" and mode != "after_three":
+		return
+	refill_mode = mode
+	game_settings["refill_mode"] = mode
+	_save_game_settings()
+	_render()
+
+
+func _select_king_hp(value: int) -> void:
+	if value != -1 and (value < 2 or value > 10):
+		return
+	king_hp_choice = value
+	game_settings["king_hp"] = value
+	_save_game_settings()
+	_render()
+
+
+func _select_castle_hp(value: int) -> void:
+	if value != -1 and (value < 2 or value > 10):
+		return
+	castle_hp_choice = value
+	game_settings["castle_hp"] = value
+	_save_game_settings()
+	_render()
+
+
+func _confirm_create_match() -> void:
+	game_settings["refill_mode"] = refill_mode
+	game_settings["king_hp"] = king_hp_choice
+	game_settings["castle_hp"] = castle_hp_choice
+	_save_game_settings()
+	_start_matchmaking({
+		"type": "create_match",
+		"settings": {
+			"refill_mode": refill_mode,
+			"king_hp": null if king_hp_choice == -1 else king_hp_choice,
+			"castle_hp": null if castle_hp_choice == -1 else castle_hp_choice,
+		},
+	})
 
 
 func _request_exit() -> void:
@@ -859,9 +1003,12 @@ func _confirm_exit() -> void:
 
 func _enter_lobby() -> void:
 	pending_action = false
-	pending_find = false
+	pending_request = {}
 	confirm_exit = false
+	show_create_panel = false
+	_collapse_rules()
 	network_state = "idle"
+	search_role = ""
 	my_side = ""
 	opponent_side = ""
 	_clear_game_view()
@@ -869,16 +1016,19 @@ func _enter_lobby() -> void:
 
 
 func _can_collect_for(player: String) -> bool:
-	if _all_slots_filled():
-		return false
 	if not pieces.has(player + "_king"):
 		return false
 	var king_cell: Vector2i = pieces[player + "_king"]
-	if board[_cell_index(king_cell)] == null:
+	var card = board[_cell_index(king_cell)]
+	if card == null:
+		return false
+	if String(card.get("kind", "card")) == "tarot":
+		return true
+	if _all_slots_filled():
 		return false
 
-	for card in community:
-		if card == null:
+	for slot in community:
+		if slot == null:
 			return true
 	return false
 
@@ -1436,8 +1586,19 @@ func _render_overlay() -> void:
 		_draw_exit_confirm_overlay()
 		return
 
+	if rules_expanded:
+		return
+
+	if show_create_panel:
+		_draw_create_match_overlay()
+		return
+
 	if network_state in ["connecting", "searching", "error", "opponent_left"]:
 		_draw_network_overlay()
+		return
+
+	if network_state == "idle":
+		_draw_lobby_overlay()
 		return
 
 	if game_over and not result.is_empty():
@@ -1475,6 +1636,118 @@ func _draw_exit_confirm_overlay() -> void:
 	no_button.pressed.connect(_cancel_exit)
 
 
+func _draw_lobby_overlay() -> void:
+	var dim := ColorRect.new()
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.005, 0.012, 0.008, 0.46)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	overlay_layer.add_child(dim)
+
+	var panel := Panel.new()
+	panel.position = Vector2(242, 154)
+	panel.size = Vector2(540, 300)
+	panel.add_theme_stylebox_override("panel", _style_box(Color(0.025, 0.070, 0.048, 0.98), PANEL_BORDER, 2, 14))
+	overlay_layer.add_child(panel)
+
+	_label(panel, "ПОКЕРНЫЙ ДВОР", Vector2(0, 22), Vector2(540, 38), 28, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, "Создайте матч или найдите уже созданный.", Vector2(40, 66), Vector2(460, 24), 13, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+
+	var create_button := _make_button(panel, "СОЗДАТЬ МАТЧ", Vector2(40, 112), Vector2(220, 48))
+	create_button.add_theme_font_size_override("font_size", 16)
+	create_button.pressed.connect(_on_create_match_pressed)
+	var find_button := _make_button(panel, "НАЙТИ МАТЧ", Vector2(280, 112), Vector2(220, 48))
+	find_button.add_theme_font_size_override("font_size", 16)
+	find_button.pressed.connect(_on_find_match_pressed)
+
+	var mode_text := "сразу после ухода с пустой клетки" if refill_mode == "immediate" else "после 3 общих карт"
+	_label(panel, "Последние настройки: " + mode_text + ".", Vector2(40, 184), Vector2(460, 22), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, "Здоровье: фигура " + _hp_choice_text(king_hp_choice) + ", пушка " + _hp_choice_text(castle_hp_choice) + ".", Vector2(40, 208), Vector2(460, 22), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, "Сервер: " + ("локальный" if server_mode == "local" else "глобальный"), Vector2(40, 236), Vector2(460, 22), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+
+
+func _hp_choice_text(value: int) -> String:
+	return "∞" if value == -1 else str(value)
+
+
+func _draw_create_match_overlay() -> void:
+	var dim := ColorRect.new()
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.005, 0.012, 0.008, 0.80)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	overlay_layer.add_child(dim)
+
+	var panel := Panel.new()
+	panel.position = Vector2(140, 20)
+	panel.size = Vector2(744, 600)
+	panel.add_theme_stylebox_override("panel", _style_box(Color(0.025, 0.070, 0.048, 0.99), PANEL_BORDER, 2, 14))
+	overlay_layer.add_child(panel)
+
+	_label(panel, "СОЗДАТЬ МАТЧ", Vector2(0, 12), Vector2(744, 34), 25, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, "Настройки запомнятся для следующего создания.", Vector2(40, 48), Vector2(664, 22), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+
+	_label(panel, "ВОСПОЛНЕНИЕ ПУСТЫХ КЛЕТОК", Vector2(30, 78), Vector2(684, 22), 13, TEXT_MAIN)
+
+	refill_mode_buttons = {}
+	var immediate_button := _make_button(panel, "СРАЗУ ПОСЛЕ УХОДА ФИГУРЫ", Vector2(30, 104), Vector2(684, 34))
+	immediate_button.add_theme_font_size_override("font_size", 12)
+	immediate_button.pressed.connect(_select_refill_mode.bind("immediate"))
+	refill_mode_buttons["immediate"] = immediate_button
+	_label(panel, "Пустая клетка заполняется новой картой сразу, как только фигура ушла.", Vector2(42, 140), Vector2(660, 18), 11, TEXT_DIM)
+
+	var after_three_button := _make_button(panel, "ПОСЛЕ 3 ОБЩИХ КАРТ", Vector2(30, 164), Vector2(684, 34))
+	after_three_button.add_theme_font_size_override("font_size", 12)
+	after_three_button.pressed.connect(_select_refill_mode.bind("after_three"))
+	refill_mode_buttons["after_three"] = after_three_button
+	_label(panel, "При третьей общей карте заполняются все пустые клетки поля.", Vector2(42, 200), Vector2(660, 18), 11, TEXT_DIM)
+	_label(panel, "Клетки, занятые фигурами и пушками, пропускаются.", Vector2(42, 216), Vector2(660, 18), 11, TEXT_DIM)
+	_style_choice_buttons(refill_mode_buttons, refill_mode)
+
+	_label(panel, "ЗДОРОВЬЕ ФИГУРЫ И ПУШКИ", Vector2(30, 248), Vector2(684, 22), 13, TEXT_MAIN)
+	_label(panel, "Сколько ударов выдерживает каждая единица. ∞ — без ограничений.", Vector2(30, 270), Vector2(684, 18), 11, TEXT_DIM)
+
+	_label(panel, "ФИГУРА", Vector2(30, 294), Vector2(100, 24), 12, TEXT_MAIN)
+	king_hp_buttons = {}
+	for value in [2, 3, 4, 5, 6, 7, 8, 9, 10, -1]:
+		var index := king_hp_buttons.size()
+		var caption := "∞" if value == -1 else str(value)
+		var button := _make_button(panel, caption, Vector2(30 + index * 66, 316), Vector2(60, 28))
+		button.add_theme_font_size_override("font_size", 11)
+		button.pressed.connect(_select_king_hp.bind(value))
+		king_hp_buttons[value] = button
+	_style_choice_buttons(king_hp_buttons, king_hp_choice)
+
+	_label(panel, "ПУШКА", Vector2(30, 354), Vector2(100, 24), 12, TEXT_MAIN)
+	castle_hp_buttons = {}
+	for value in [2, 3, 4, 5, 6, 7, 8, 9, 10, -1]:
+		var index := castle_hp_buttons.size()
+		var caption := "∞" if value == -1 else str(value)
+		var button := _make_button(panel, caption, Vector2(30 + index * 66, 376), Vector2(60, 28))
+		button.add_theme_font_size_override("font_size", 11)
+		button.pressed.connect(_select_castle_hp.bind(value))
+		castle_hp_buttons[value] = button
+	_style_choice_buttons(castle_hp_buttons, castle_hp_choice)
+
+	_label(panel, "Если фигура погибает, пушка становится фигурой и сохраняет своё текущее здоровье (не выше максимума фигуры).", Vector2(30, 420), Vector2(684, 18), 11, TEXT_DIM)
+
+	var cancel_button := _make_button(panel, "ОТМЕНА", Vector2(120, 500), Vector2(220, 42))
+	cancel_button.pressed.connect(_on_cancel_create_pressed)
+	var create_button := _make_button(panel, "СОЗДАТЬ И ЖДАТЬ", Vector2(404, 500), Vector2(220, 42))
+	create_button.add_theme_font_size_override("font_size", 13)
+	create_button.pressed.connect(_confirm_create_match)
+
+
+func _style_choice_buttons(buttons: Dictionary, selected) -> void:
+	for key in buttons:
+		var button: Button = buttons[key]
+		if key == selected:
+			button.add_theme_stylebox_override("normal", _style_box(Color(0.10, 0.26, 0.16, 0.98), GOLD, 2, 8))
+			button.add_theme_stylebox_override("hover", _style_box(Color(0.15, 0.34, 0.21, 0.99), GOLD, 2, 8))
+			button.add_theme_color_override("font_color", GOLD)
+			button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.78))
+		else:
+			button.add_theme_stylebox_override("normal", _style_box(Color(0.035, 0.09, 0.06, 0.92), Color(0.45, 0.40, 0.25, 0.65), 1, 8))
+
+
 func _draw_network_overlay() -> void:
 	var dim := ColorRect.new()
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -1492,14 +1765,18 @@ func _draw_network_overlay() -> void:
 	var body := "Подключаемся к серверу..."
 	match network_state:
 		"searching":
-			title = "ПОИСК СОПЕРНИКА"
-			body = "Ожидание второго игрока..."
+			title = "ОЖИДАНИЕ МАТЧА"
+			body = (
+				"Матч создан. Ожидаем игрока, который нажмёт «Найти матч»..."
+				if search_role == "creator"
+				else "Ищем созданный матч. Ожидаем создателя..."
+			)
 		"error":
 			title = "ОШИБКА"
 			body = server_error if not server_error.is_empty() else "Не удалось выполнить запрос."
 		"opponent_left":
 			title = "СОПЕРНИК ВЫШЕЛ"
-			body = "Матч завершён. Можно искать нового соперника."
+			body = "Матч завершён. Можно создать новый или найти другой."
 
 	_label(panel, title, Vector2(0, 34), Vector2(540, 34), 24, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
 	var body_label := _label(panel, body, Vector2(40, 94), Vector2(460, 80), 14, TEXT_MAIN, HORIZONTAL_ALIGNMENT_CENTER)
@@ -1507,17 +1784,14 @@ func _draw_network_overlay() -> void:
 
 	var button := _make_button(
 		panel,
-		"ОТМЕНА" if network_state in ["connecting", "searching"] else "НОВАЯ ИГРА",
+		"ОТМЕНА" if network_state in ["connecting", "searching"] else "В ЛОББИ",
 		Vector2(175, 196),
 		Vector2(190, 38)
 	)
 	if network_state in ["connecting", "searching"]:
 		button.pressed.connect(_cancel_search)
 	else:
-		button.position = Vector2(310, 196)
-		button.pressed.connect(_start_matchmaking)
-		var lobby_button := _make_button(panel, "В ЛОББИ", Vector2(40, 196), Vector2(190, 38))
-		lobby_button.pressed.connect(_enter_lobby)
+		button.pressed.connect(_enter_lobby)
 
 
 func _draw_game_over_overlay() -> void:
@@ -1636,15 +1910,19 @@ func _update_status() -> void:
 		"idle":
 			turn_label.text = "НЕТ МАТЧА"
 			turn_label.add_theme_color_override("font_color", TEXT_MAIN)
-			hint_label.text = "Нажмите «Новая игра» для поиска соперника."
+			hint_label.text = "Создайте матч или найдите уже созданный."
 		"connecting":
 			turn_label.text = "ПОДКЛЮЧЕНИЕ"
 			turn_label.add_theme_color_override("font_color", GOLD)
 			hint_label.text = "Соединяемся с сервером..."
 		"searching":
-			turn_label.text = "ПОИСК СОПЕРНИКА"
+			turn_label.text = "ОЖИДАНИЕ МАТЧА"
 			turn_label.add_theme_color_override("font_color", GOLD)
-			hint_label.text = "Ожидание второго игрока..."
+			hint_label.text = (
+				"Матч создан. Ждём игрока..."
+				if search_role == "creator"
+				else "Ищем созданный матч..."
+			)
 		"error":
 			turn_label.text = "ОШИБКА"
 			turn_label.add_theme_color_override("font_color", Color(1.0, 0.45, 0.40))
@@ -1652,7 +1930,7 @@ func _update_status() -> void:
 		"opponent_left":
 			turn_label.text = "СОПЕРНИК ВЫШЕЛ"
 			turn_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.40))
-			hint_label.text = "Нажмите «Новая игра», чтобы искать нового соперника."
+			hint_label.text = "Создайте новый матч или найдите другой."
 		"playing":
 			if game_over:
 				turn_label.text = "ИГРА ОКОНЧЕНА"
@@ -1699,9 +1977,18 @@ func _update_status() -> void:
 		if card != null:
 			filled += 1
 	table_label.text = "Общие карты: %d / 5" % filled
-	deck_label.text = "В колоде: %d" % deck_count
+	deck_label.text = "В колоде: %d · %s" % [
+		deck_count,
+		"сразу" if match_refill_mode == "immediate" else "после 3 карт",
+	]
 
-	collect_button.text = "ОТМЕНА" if not special_mode.is_empty() else "ВЗЯТЬ КАРТУ"
+	var king_card = _card_under_piece(my_side + "_king")
+	var tarot_ready := king_card != null and String(king_card.get("kind", "card")) == "tarot"
+	collect_button.text = (
+		"ОТМЕНА"
+		if not special_mode.is_empty()
+		else ("СБРОСИТЬ ТАРО" if tarot_ready else "ВЗЯТЬ КАРТУ")
+	)
 	collect_button.disabled = (
 		not _can_interact()
 		or (special_mode.is_empty() and not _can_collect_for(my_side))
@@ -1712,6 +1999,7 @@ func _update_status() -> void:
 		if network_state == "playing" and not game_over
 		else "НОВАЯ ИГРА"
 	)
+	action_button.visible = network_state == "playing"
 	_update_server_buttons()
 
 
@@ -1744,18 +2032,60 @@ func _movement_hint(piece_id: String) -> String:
 
 
 func _update_hearts() -> void:
-	own_hearts_label.text = _hearts_text(my_side)
-	opponent_hearts_label.text = _hearts_text(opponent_side)
+	_update_hp_group(
+		opponent_side,
+		opponent_king_icon,
+		opponent_castle_icon,
+		opponent_king_hearts_label,
+		opponent_castle_hearts_label
+	)
+	_update_hp_group(
+		my_side,
+		own_king_icon,
+		own_castle_icon,
+		own_king_hearts_label,
+		own_castle_hearts_label
+	)
 
 
-func _hearts_text(player: String) -> String:
-	if player.is_empty() or not pieces.has(player + "_king"):
-		return ""
-	var count := int(king_hp.get(player, 0))
-	var text := ""
-	for _i in range(count):
-		text += "♥ "
-	return text.strip_edges()
+func _update_hp_group(
+	player: String,
+	king_icon: TextureRect,
+	castle_icon: TextureRect,
+	king_hearts: Label,
+	castle_hearts: Label
+) -> void:
+	var king_id := player + "_king"
+	var castle_id := player + "_castle"
+	var has_king := not player.is_empty() and pieces.has(king_id)
+	var has_castle := not player.is_empty() and pieces.has(castle_id)
+
+	king_icon.visible = has_king
+	if has_king:
+		king_icon.texture = PIECE_TEXTURES[king_id]
+	castle_icon.visible = has_castle
+	if has_castle:
+		castle_icon.texture = PIECE_TEXTURES[castle_id]
+
+	king_hearts.text = _hp_hearts(player, "king") if has_king else ""
+	castle_hearts.text = _hp_hearts(player, "castle") if has_castle else ""
+
+
+func _hp_hearts(player: String, kind: String) -> String:
+	var values := king_hp if kind == "king" else castle_hp
+	var count = values.get(player)
+	if count == null:
+		return "∞"
+	var hearts := ""
+	for _i in range(int(count)):
+		hearts += "♥"
+	return hearts
+
+
+func _hp_value(value, default_value):
+	if value == null:
+		return null
+	return int(value)
 
 
 func _cards_text(cards: Array) -> String:
