@@ -41,6 +41,14 @@ const PIECE_NAMES := {
 	"black_king": "Чёрная фигура",
 	"black_castle": "Чёрная пушка",
 }
+const TAROT_CHOICES := [
+	"tarot_fool", "tarot_magician", "tarot_high_priestess", "tarot_empress",
+	"tarot_emperor", "tarot_hierophant", "tarot_lovers", "tarot_chariot",
+	"tarot_justice", "tarot_hermit", "tarot_wheel", "tarot_strength",
+	"tarot_hanged_man", "tarot_death", "tarot_temperance", "tarot_devil",
+	"tarot_tower", "tarot_star", "tarot_moon", "tarot_sun",
+	"tarot_judgement", "tarot_world",
+]
 const CASTLE_DIRECTION_ORDER := ["ne", "se", "sw", "nw"]
 const CASTLE_DIRECTION_CELLS := {
 	"ne": Vector2i(1, -1),
@@ -125,6 +133,16 @@ var castle_directions := {}
 var community_auras: Array[int] = []
 var current_player := ""
 var match_cannon_range := 2
+var tarot_pending: Dictionary = {}
+var tarot_wheel_index := -1
+var tarot_devil_suit := ""
+var tarot_devil_rank := 0
+var tarot_tower_point := Vector2i(-1, -1)
+var empress: Dictionary = {}
+var walls: Array = []
+var debug_tarot_mode := false
+var debug_tarot_choice := ""
+var debug_tarot_buttons: Dictionary = {}
 var selected_piece_id := ""
 var special_mode := ""
 var pieces_hidden := false
@@ -168,6 +186,7 @@ var board_layer: Control
 var slots_layer: Control
 var hands_layer: Control
 var pieces_layer: Control
+var walls_layer: Control
 var ui_layer: Control
 var rules_layer: Control
 var overlay_layer: Control
@@ -180,6 +199,7 @@ var collect_button: Button
 var skip_button: Button
 var hide_pieces_button: Button
 var action_button: Button
+var debug_tarot_button: Button
 var own_hand_label: Label
 var opponent_info_label: Label
 var own_king_icon: TextureRect
@@ -258,6 +278,7 @@ func _build_static_ui() -> void:
 	slots_layer = _make_full_layer("SlotsLayer")
 	hands_layer = _make_full_layer("HandsLayer")
 	pieces_layer = _make_full_layer("PiecesLayer")
+	walls_layer = _make_full_layer("WallsLayer")
 	ui_layer = _make_full_layer("UILayer")
 	rules_layer = _make_full_layer("RulesLayer")
 	overlay_layer = _make_full_layer("OverlayLayer")
@@ -288,6 +309,10 @@ func _build_static_ui() -> void:
 
 	action_button = _make_button(ui_layer, "НОВАЯ ИГРА", Vector2(710, 528), Vector2(292, 36))
 	action_button.pressed.connect(_on_main_action_pressed)
+
+	debug_tarot_button = _make_button(ui_layer, "ЗАМЕНИТЬ НА ТАРО", Vector2(710, 226), Vector2(292, 28))
+	debug_tarot_button.add_theme_font_size_override("font_size", 11)
+	debug_tarot_button.pressed.connect(_on_debug_tarot_pressed)
 
 
 func _build_hp_display() -> void:
@@ -352,8 +377,8 @@ func _build_rules_panel() -> void:
 		+ "Карта под фигурой задаёт ход:\n"
 		+ "валет — конь, дама — слон,\n"
 		+ "K — ладья, туз — ферзь.\n\n"
-		+ "Пушка защищает 3 клетки в сторону\n"
-		+ "ствола. Кнопки у пушки — поворот.\n"
+		+ "Пушка 2×2 защищает 3 клетки,\n"
+		+ "3×3 — вокруг себя, без поворота.\n"
 		+ "Голубые — ваша защита,\n"
 		+ "красные — защита врага.\n\n"
 		+ "«Взять карту» отправляет обычную\n"
@@ -364,8 +389,8 @@ func _build_rules_panel() -> void:
 		+ "Синяя аура снимается при ликвидации.\n\n"
 		+ "«Скрыть фигуры» показывает карты\n"
 		+ "под фигурами, пока кнопка нажата.\n\n"
-		+ "Таро: встаньте на карту и сбросьте\n"
-		+ "её кнопкой «Сбросить таро».\n\n"
+		+ "Таро: встаньте на карту и примените\n"
+		+ "её кнопкой «Применить таро».\n\n"
 		+ "Здоровье фигуры и пушки задаётся\n"
 		+ "при создании матча. Если фигура\n"
 		+ "гибнет, пушка становится фигурой\n"
@@ -447,7 +472,7 @@ func _load_game_settings() -> void:
 		if saved_board not in [5, 6, 7]:
 			saved_board = 5
 		var saved_range := int(config.get_value("game", "cannon_range", 2))
-		if saved_range not in [2, 3, 4]:
+		if saved_range not in [2, 3]:
 			saved_range = 2
 		var saved_eliminate := int(config.get_value("game", "eliminate_count", 8))
 		saved_eliminate = clamp(saved_eliminate, 0, 15)
@@ -662,8 +687,28 @@ func _apply_server_state(state: Dictionary) -> void:
 	var settings_payload = state.get("settings", {})
 	if settings_payload is Dictionary:
 		match_cannon_range = int(settings_payload.get("cannon_range", 2))
-		if match_cannon_range not in [2, 3, 4]:
+		if match_cannon_range not in [2, 3]:
 			match_cannon_range = 2
+
+	var pending_raw = state.get("tarot_pending")
+	var new_pending: Dictionary = pending_raw if pending_raw is Dictionary else {}
+	var old_effect := String(tarot_pending.get("effect", ""))
+	var new_effect := String(new_pending.get("effect", ""))
+	if new_effect != old_effect:
+		tarot_wheel_index = -1
+		tarot_devil_suit = ""
+		tarot_devil_rank = 0
+		tarot_tower_point = Vector2i(-1, -1)
+	tarot_pending = new_pending
+
+	var empress_raw = state.get("empress")
+	empress = empress_raw if empress_raw is Dictionary else {}
+	var walls_raw = state.get("walls", [])
+	walls = []
+	if walls_raw is Array:
+		for segment in walls_raw:
+			if segment is Array and segment.size() >= 3:
+				walls.append([String(segment[0]), int(segment[1]), int(segment[2])])
 	board_size = int(state.get("board_size", 5))
 	if board_size not in [5, 6, 7]:
 		board_size = 5
@@ -784,6 +829,15 @@ func _clear_game_view() -> void:
 	community_auras.clear()
 	current_player = ""
 	match_cannon_range = 2
+	tarot_pending = {}
+	tarot_wheel_index = -1
+	tarot_devil_suit = ""
+	tarot_devil_rank = 0
+	tarot_tower_point = Vector2i(-1, -1)
+	empress = {}
+	walls = []
+	debug_tarot_mode = false
+	debug_tarot_choice = ""
 	selected_piece_id = ""
 	special_mode = ""
 	pieces_hidden = false
@@ -799,9 +853,9 @@ func _send_json(payload: Dictionary) -> bool:
 	return socket.send_text(JSON.stringify(payload)) == OK
 
 
-func _send_action(action: String, extra: Dictionary = {}) -> void:
+func _send_action(action: String, extra: Dictionary = {}) -> bool:
 	if not _can_interact():
-		return
+		return false
 
 	var payload := {"type": "action", "action": action}
 	for key in extra.keys():
@@ -811,11 +865,28 @@ func _send_action(action: String, extra: Dictionary = {}) -> void:
 		network_state = "error"
 		server_error = "Соединение с сервером потеряно."
 		_render()
-		return
+		return false
 
 	pending_action = true
 	selected_piece_id = ""
 	special_mode = ""
+	server_error = ""
+	_render()
+	return true
+
+
+func _send_tarot_choice(extra: Dictionary) -> void:
+	if not _can_choose_tarot():
+		return
+	var payload := {"type": "action", "action": "tarot_choice"}
+	for key in extra.keys():
+		payload[key] = extra[key]
+	if not _send_json(payload):
+		network_state = "error"
+		server_error = "Соединение с сервером потеряно."
+		_render()
+		return
+	pending_action = true
 	server_error = ""
 	_render()
 
@@ -827,6 +898,18 @@ func _can_interact() -> bool:
 		and not pending_action
 		and my_side != ""
 		and current_player == my_side
+		and tarot_pending.is_empty()
+	)
+
+
+func _can_choose_tarot() -> bool:
+	return (
+		network_state == "playing"
+		and not game_over
+		and not pending_action
+		and my_side != ""
+		and current_player == my_side
+		and not tarot_pending.is_empty()
 	)
 
 
@@ -850,6 +933,20 @@ func _on_piece_pressed(piece_id: String) -> void:
 
 
 func _on_board_cell_pressed(cell: Vector2i) -> void:
+	if debug_tarot_mode:
+		if debug_tarot_choice.is_empty():
+			return
+		if _send_action("debug_tarot", {"cell": [cell.x, cell.y], "tarot": debug_tarot_choice}):
+			debug_tarot_mode = false
+			debug_tarot_choice = ""
+			_render()
+		return
+
+	if not tarot_pending.is_empty():
+		if _can_choose_tarot():
+			_handle_tarot_board_cell(cell)
+		return
+
 	if not _can_interact():
 		return
 
@@ -870,6 +967,16 @@ func _on_board_cell_pressed(cell: Vector2i) -> void:
 
 
 func _on_slot_pressed(index: int) -> void:
+	if not tarot_pending.is_empty():
+		if not _is_tarot_slot_target(index):
+			return
+		var effect := _tarot_effect()
+		if effect in ["star", "moon", "sun", "world"]:
+			_send_tarot_choice({"slot": index})
+		elif effect in ["strength", "hanged_man"]:
+			_send_tarot_choice({"target": "community", "slot": index})
+		return
+
 	if not _can_interact() or special_mode.is_empty():
 		return
 	if not _is_special_target_slot(index):
@@ -939,6 +1046,14 @@ func _on_main_action_pressed() -> void:
 
 func _on_new_game_pressed() -> void:
 	_enter_lobby()
+
+
+func _on_debug_tarot_pressed() -> void:
+	if network_state != "playing" or game_over:
+		return
+	debug_tarot_mode = not debug_tarot_mode
+	debug_tarot_choice = ""
+	_render()
 
 
 func _on_create_match_pressed() -> void:
@@ -1013,7 +1128,7 @@ func _select_board_size(value: int) -> void:
 
 
 func _select_cannon_range(value: int) -> void:
-	if value not in [2, 3, 4]:
+	if value not in [2, 3]:
 		return
 	cannon_range_choice = value
 	game_settings["cannon_range"] = value
@@ -1152,8 +1267,8 @@ func _has_any_action(player: String) -> bool:
 	if not _player_has_pieces(player):
 		return false
 
-	# Пушку всегда можно повернуть — это тоже ход.
-	if pieces.has(player + "_castle"):
+	# Пушку 2×2 всегда можно повернуть — это тоже ход.
+	if pieces.has(player + "_castle") and match_cannon_range == 2:
 		return true
 
 	if _can_collect_for(player):
@@ -1225,7 +1340,50 @@ func _movement_targets(piece_id: String) -> Array[Vector2i]:
 				if _in_bounds(target) and not _is_occupied(target, piece_id):
 					targets.append(target)
 
-	return targets
+	if mode == "knight":
+		return targets
+	var filtered: Array[Vector2i] = []
+	for target in targets:
+		if _wall_path_clear(origin, target):
+			filtered.append(target)
+	return filtered
+
+
+func _has_wall(orient: String, x: int, y: int) -> bool:
+	for segment in walls:
+		if String(segment[0]) == orient and int(segment[1]) == x and int(segment[2]) == y:
+			return true
+	return false
+
+
+func _wall_blocks_step(start: Vector2i, end: Vector2i) -> bool:
+	var dx := end.x - start.x
+	var dy := end.y - start.y
+	if dx != 0 and dy != 0:
+		var vx := maxi(start.x, end.x)
+		var vy := maxi(start.y, end.y)
+		var north := _has_wall("h", vx - 1, vy)
+		var south := _has_wall("h", vx, vy)
+		var west := _has_wall("v", vx, vy - 1)
+		var east := _has_wall("v", vx, vy)
+		if dx * dy > 0:
+			return (north or east) and (south or west)
+		return (north or west) and (south or east)
+	if dx != 0:
+		return _has_wall("v", maxi(start.x, end.x), start.y)
+	return _has_wall("h", start.x, maxi(start.y, end.y))
+
+
+func _wall_path_clear(origin: Vector2i, target: Vector2i) -> bool:
+	var dx := 0 if target.x == origin.x else (1 if target.x > origin.x else -1)
+	var dy := 0 if target.y == origin.y else (1 if target.y > origin.y else -1)
+	var current := origin
+	while current != target:
+		var next := current + Vector2i(dx, dy)
+		if _wall_blocks_step(current, next):
+			return false
+		current = next
+	return true
 
 
 func _player_has_pieces(player: String) -> bool:
@@ -1248,7 +1406,17 @@ func _protected_cells(player: String) -> Array[Vector2i]:
 		direction_key = "nw"
 	var direction: Vector2i = CASTLE_DIRECTION_CELLS[direction_key]
 
-	# Квадрат N×N, где пушка стоит в углу и стреляет по диагонали.
+	# 2×2 — пушка в углу и стреляет по диагонали; 3×3 — пушка в центре.
+	if match_cannon_range == 3:
+		for dx in [-1, 0, 1]:
+			for dy in [-1, 0, 1]:
+				if dx == 0 and dy == 0:
+					continue
+				var target: Vector2i = castle_cell + Vector2i(dx, dy)
+				if _in_bounds(target):
+					result.append(target)
+		return result
+
 	for dx in range(match_cannon_range):
 		for dy in range(match_cannon_range):
 			if dx == 0 and dy == 0:
@@ -1275,6 +1443,74 @@ func _is_special_target_slot(index: int) -> bool:
 	if special_mode == "protect" and community_auras.has(index):
 		return false
 	return true
+
+
+func _tarot_effect() -> String:
+	return String(tarot_pending.get("effect", ""))
+
+
+func _is_tarot_board_target(cell: Vector2i) -> bool:
+	if not _can_choose_tarot() or not _in_bounds(cell):
+		return false
+	var effect := _tarot_effect()
+	if effect == "chariot":
+		return not _is_occupied(cell)
+	if effect in ["strength", "hanged_man"]:
+		var card = board[_cell_index(cell)]
+		return card != null and String(card.get("kind", "card")) == "card"
+	if effect == "wheel":
+		if tarot_wheel_index < 0:
+			return false
+		var card = board[_cell_index(cell)]
+		return card != null and String(card.get("kind", "card")) == "card"
+	return false
+
+
+func _is_tarot_slot_target(index: int) -> bool:
+	if not _can_choose_tarot():
+		return false
+	var effect := _tarot_effect()
+	if effect not in ["star", "moon", "sun", "world", "strength", "hanged_man"]:
+		return false
+	if index < 0 or index >= community.size():
+		return false
+	var card = community[index]
+	return card != null and String(card.get("kind", "card")) == "card"
+
+
+func _is_tarot_hand_target(index: int) -> bool:
+	if not _can_choose_tarot():
+		return false
+	var effect := _tarot_effect()
+	if effect not in ["strength", "hanged_man", "wheel"]:
+		return false
+	return index >= 0 and index < hands.get(my_side, []).size()
+
+
+func _handle_tarot_board_cell(cell: Vector2i) -> void:
+	if not _is_tarot_board_target(cell):
+		return
+	var effect := _tarot_effect()
+	if effect == "chariot":
+		_send_tarot_choice({"cell": [cell.x, cell.y]})
+	elif effect in ["strength", "hanged_man"]:
+		_send_tarot_choice({"target": "board", "cell": [cell.x, cell.y]})
+	elif effect == "wheel" and tarot_wheel_index >= 0:
+		_send_tarot_choice({
+			"index": tarot_wheel_index,
+			"cell": [cell.x, cell.y],
+		})
+
+
+func _on_hand_card_pressed(index: int) -> void:
+	if not _is_tarot_hand_target(index):
+		return
+	var effect := _tarot_effect()
+	if effect == "wheel":
+		tarot_wheel_index = index
+		_render()
+		return
+	_send_tarot_choice({"target": "hand", "index": index})
 
 
 func _is_occupied(cell: Vector2i, except_piece_id := "") -> bool:
@@ -1332,12 +1568,103 @@ func _all_slots_filled() -> bool:
 # ---------------------------------------------------------------------------
 
 func _render() -> void:
+	if _empress_active():
+		_clear(board_layer)
+		_clear(slots_layer)
+		_clear(hands_layer)
+		_clear(pieces_layer)
+		_clear(walls_layer)
+		_render_empress()
+		return
 	_render_board()
 	_render_slots()
 	_render_hands()
 	_render_pieces()
+	_render_walls()
 	_render_overlay()
 	_update_status()
+
+
+func _empress_active() -> bool:
+	return bool(empress.get("active", false)) and not game_over
+
+
+func _render_empress() -> void:
+	_clear(overlay_layer)
+
+	var backdrop := ColorRect.new()
+	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	backdrop.color = Color(0.008, 0.016, 0.012, 1.0)
+	backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
+	overlay_layer.add_child(backdrop)
+
+	_label(overlay_layer, "THE EMPRESS", Vector2(0, 24), Vector2(1024, 40), 30, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(overlay_layer, "Партия в крестики-нолики решает исход всей игры.", Vector2(0, 66), Vector2(1024, 22), 13, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+
+	var x_side := String(empress.get("x_side", ""))
+	var my_symbol := "X" if my_side == x_side else "O"
+	var turn := String(empress.get("turn", ""))
+	var status := "ХОД СОПЕРНИКА"
+	if turn == my_side:
+		status = "ВАШ ХОД"
+	_label(overlay_layer, "Вы играете за %s · %s" % [my_symbol, status], Vector2(0, 94), Vector2(1024, 26), 17, PLAYER_COLORS.get(my_side, TEXT_MAIN), HORIZONTAL_ALIGNMENT_CENTER)
+
+	var board_panel := Panel.new()
+	board_panel.position = Vector2(362, 138)
+	board_panel.size = Vector2(300, 300)
+	board_panel.add_theme_stylebox_override("panel", _style_box(Color(0.02, 0.05, 0.035, 1.0), PANEL_BORDER, 2, 10))
+	overlay_layer.add_child(board_panel)
+
+	var marks: Array = empress.get("board", [])
+	var cell_px := 100.0
+	for index in range(9):
+		var col := index % 3
+		var row := int(index / 3.0)
+		var holder := Control.new()
+		holder.position = Vector2(col * cell_px, row * cell_px)
+		holder.size = Vector2(cell_px, cell_px)
+		holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		board_panel.add_child(holder)
+
+		var frame := Panel.new()
+		frame.position = Vector2(2, 2)
+		frame.size = Vector2(cell_px - 4.0, cell_px - 4.0)
+		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		frame.add_theme_stylebox_override("panel", _style_box(Color(0.06, 0.12, 0.08, 0.85), Color(0.55, 0.50, 0.30, 0.70), 1, 4))
+		holder.add_child(frame)
+
+		var mark := ""
+		if index < marks.size() and marks[index] != null:
+			mark = String(marks[index])
+		if not mark.is_empty():
+			var color := GOLD if mark == "X" else Color(0.42, 0.76, 1.0)
+			var mark_label := _label(holder, mark, Vector2.ZERO, Vector2(cell_px, cell_px), 58, color, HORIZONTAL_ALIGNMENT_CENTER)
+			mark_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+
+		if mark.is_empty() and _empress_active() and turn == my_side and not pending_action:
+			var button := _make_invisible_button(holder, Vector2(cell_px, cell_px))
+			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			button.pressed.connect(_on_empress_cell.bind(index))
+
+	_label(overlay_layer, "X — игрок, применивший The Empress. O — соперник.", Vector2(0, 452), Vector2(1024, 20), 11, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+
+
+func _on_empress_cell(index: int) -> void:
+	if not _empress_active() or pending_action:
+		return
+	if String(empress.get("turn", "")) != my_side:
+		return
+	_send_tic_tac_toe(index)
+
+
+func _send_tic_tac_toe(index: int) -> void:
+	if not _send_json({"type": "action", "action": "tic_tac_toe", "cell": index}):
+		network_state = "error"
+		server_error = "Соединение с сервером потеряно."
+		_render()
+		return
+	pending_action = true
+	_render()
 
 
 func _render_board() -> void:
@@ -1405,6 +1732,20 @@ func _render_board() -> void:
 				protection.mouse_filter = Control.MOUSE_FILTER_IGNORE
 				holder.add_child(protection)
 
+			if _is_tarot_board_target(cell):
+				var tarot_highlight := ColorRect.new()
+				tarot_highlight.position = Vector2(inset, inset)
+				tarot_highlight.size = card_size
+				tarot_highlight.color = Color(0.58, 0.35, 1.0, 0.35)
+				tarot_highlight.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				holder.add_child(tarot_highlight)
+				var tarot_frame := Panel.new()
+				tarot_frame.position = Vector2(inset, inset)
+				tarot_frame.size = card_size
+				tarot_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				tarot_frame.add_theme_stylebox_override("panel", _style_box(Color(0, 0, 0, 0), Color(0.76, 0.55, 1.0, 0.95), 2, 5))
+				holder.add_child(tarot_frame)
+
 			if _is_move_target(cell):
 				var highlight := ColorRect.new()
 				highlight.position = Vector2(inset, inset)
@@ -1423,7 +1764,7 @@ func _render_board() -> void:
 			var button := _make_invisible_button(holder, cell_size)
 			button.mouse_default_cursor_shape = (
 				Control.CURSOR_POINTING_HAND
-				if _is_move_target(cell)
+				if _is_move_target(cell) or _is_tarot_board_target(cell)
 				else Control.CURSOR_ARROW
 			)
 			button.pressed.connect(_on_board_cell_pressed.bind(cell))
@@ -1443,6 +1784,7 @@ func _render_slots() -> void:
 		var is_empty := community[i] == null
 		var has_aura := community_auras.has(i)
 		var is_target := _is_special_target_slot(i)
+		var is_tarot_target := _is_tarot_slot_target(i)
 		var border_color := Color(0.68, 0.72, 0.58, 0.55)
 		if has_aura:
 			border_color = AURA_COLOR
@@ -1452,15 +1794,19 @@ func _render_slots() -> void:
 				if special_mode == "eliminate"
 				else Color(0.35, 0.75, 1.0, 0.98)
 			)
+		if is_tarot_target:
+			border_color = Color(0.76, 0.55, 1.0, 0.98)
 		var bg_color := Color(0.02, 0.06, 0.04, 0.50)
 		if has_aura:
 			bg_color = Color(0.10, 0.24, 0.38, 0.55)
+		if is_tarot_target:
+			bg_color = Color(0.22, 0.12, 0.34, 0.55)
 
 		var frame := Panel.new()
 		frame.position = Vector2.ZERO
 		frame.size = Vector2(SLOT_SIZE, SLOT_SIZE)
 		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		frame.add_theme_stylebox_override("panel", _style_box(bg_color, border_color, 3 if has_aura or is_target else 2, 7))
+		frame.add_theme_stylebox_override("panel", _style_box(bg_color, border_color, 3 if has_aura or is_target or is_tarot_target else 2, 7))
 		holder.add_child(frame)
 
 		if is_empty:
@@ -1492,7 +1838,7 @@ func _render_slots() -> void:
 			_add_shield_icon(holder, Vector2(SLOT_SIZE - 12.0, 11.0))
 
 		var button := _make_invisible_button(holder, Vector2(SLOT_SIZE, SLOT_SIZE))
-		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if is_target else Control.CURSOR_ARROW
+		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if is_target or is_tarot_target else Control.CURSOR_ARROW
 		button.pressed.connect(_on_slot_pressed.bind(i))
 
 
@@ -1527,10 +1873,10 @@ func _render_hands() -> void:
 	if opponent_side != "" and not hands.get(opponent_side, []).is_empty():
 		_draw_hand(hands[opponent_side], Vector2(HAND_X, HAND_TOP_Y))
 	if my_side != "":
-		_draw_hand(hands.get(my_side, []), Vector2(HAND_X, HAND_BOTTOM_Y))
+		_draw_hand(hands.get(my_side, []), Vector2(HAND_X, HAND_BOTTOM_Y), my_side)
 
 
-func _draw_hand(cards: Array, origin: Vector2) -> void:
+func _draw_hand(cards: Array, origin: Vector2, owner: String = "") -> void:
 	for i in range(cards.size()):
 		var position := origin + Vector2(i * (HAND_SIZE + HAND_GAP), 0)
 		var frame := Panel.new()
@@ -1549,6 +1895,48 @@ func _draw_hand(cards: Array, origin: Vector2) -> void:
 		texture_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		hands_layer.add_child(texture_rect)
 
+		if owner == my_side and _is_tarot_hand_target(i):
+			if _tarot_effect() == "wheel" and i == tarot_wheel_index:
+				var selected := Panel.new()
+				selected.position = position - Vector2(2, 2)
+				selected.size = Vector2(HAND_SIZE + 4.0, HAND_SIZE + 4.0)
+				selected.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				selected.add_theme_stylebox_override("panel", _style_box(Color(0, 0, 0, 0), GOLD, 3, 6))
+				hands_layer.add_child(selected)
+			var button := _make_invisible_button(hands_layer, Vector2(HAND_SIZE, HAND_SIZE))
+			button.position = position
+			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			button.pressed.connect(_on_hand_card_pressed.bind(i))
+
+
+func _render_walls() -> void:
+	_clear(walls_layer)
+	if walls.is_empty():
+		return
+	var cell_px := _board_cell_size()
+	for segment in walls:
+		var orient := String(segment[0])
+		var gx := int(segment[1])
+		var gy := int(segment[2])
+		var a := Vector2i(gx, gy)
+		var b := Vector2i(gx + 1, gy) if orient == "h" else Vector2i(gx, gy + 1)
+		if my_side == "black":
+			a = Vector2i(board_size - a.x, board_size - a.y)
+			b = Vector2i(board_size - b.x, board_size - b.y)
+		var start := BOARD_RECT.position + Vector2(a.x * cell_px, a.y * cell_px)
+		var finish := BOARD_RECT.position + Vector2(b.x * cell_px, b.y * cell_px)
+		var shadow := Line2D.new()
+		shadow.points = PackedVector2Array([start, finish])
+		shadow.width = 7.0
+		shadow.default_color = Color(0.02, 0.02, 0.02, 0.85)
+		walls_layer.add_child(shadow)
+		var line := Line2D.new()
+		line.points = PackedVector2Array([start, finish])
+		line.width = 4.0
+		line.default_color = Color(0.88, 0.68, 0.34, 0.95)
+		line.antialiased = true
+		walls_layer.add_child(line)
+
 
 func _render_pieces() -> void:
 	_clear(pieces_layer)
@@ -1562,7 +1950,7 @@ func _render_pieces() -> void:
 		var center := _board_cell_center(cell)
 		var position := center - piece_size * 0.5 + Vector2(0, -2)
 		var cannon_rotation := 0.0
-		if is_cannon:
+		if is_cannon and match_cannon_range == 2:
 			var direction_key := String(castle_directions.get(piece_id, "ne"))
 			var direction := _display_direction_vector(direction_key)
 			cannon_rotation = atan2(direction.y, direction.x) + PI / 4.0
@@ -1601,11 +1989,18 @@ func _render_pieces() -> void:
 		button.tooltip_text = PIECE_NAMES[piece_id]
 		button.modulate = Color(1.0, 0.93, 0.62) if piece_id == selected_piece_id else Color.WHITE
 		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if _can_select(piece_id) else Control.CURSOR_ARROW
+		if not tarot_pending.is_empty() or debug_tarot_mode:
+			button.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		button.pressed.connect(_on_piece_pressed.bind(piece_id))
 		pieces_layer.add_child(button)
 
 	var selected_castle := my_side + "_castle"
-	if _can_interact() and selected_piece_id == selected_castle and pieces.has(selected_castle):
+	if (
+		_can_interact()
+		and match_cannon_range == 2
+		and selected_piece_id == selected_castle
+		and pieces.has(selected_castle)
+	):
 		_draw_rotate_controls(selected_castle)
 
 
@@ -1711,6 +2106,18 @@ func _render_overlay() -> void:
 		return
 
 	if rules_expanded:
+		return
+
+	if debug_tarot_mode:
+		_draw_debug_tarot_overlay()
+		return
+
+	if not tarot_pending.is_empty() and _tarot_effect() == "devil":
+		_draw_devil_overlay()
+		return
+
+	if not tarot_pending.is_empty() and _tarot_effect() == "tower":
+		_draw_tower_overlay()
 		return
 
 	if show_create_panel:
@@ -1879,7 +2286,7 @@ func _draw_create_match_overlay() -> void:
 
 	_label(panel, "ДАЛЬНОСТЬ ПУШКИ", Vector2(24, 342), Vector2(450, 18), 12, TEXT_MAIN)
 	cannon_range_buttons = {}
-	for value in [2, 3, 4]:
+	for value in [2, 3]:
 		var idx := cannon_range_buttons.size()
 		var button := _make_button(panel, "%d×%d" % [value, value], Vector2(24 + idx * 108, 362), Vector2(100, 28))
 		button.add_theme_font_size_override("font_size", 10)
@@ -1962,6 +2369,180 @@ func _style_choice_buttons(buttons: Dictionary, selected) -> void:
 			button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.78))
 		else:
 			button.add_theme_stylebox_override("normal", _style_box(Color(0.035, 0.09, 0.06, 0.92), Color(0.45, 0.40, 0.25, 0.65), 1, 8))
+
+
+func _draw_debug_tarot_overlay() -> void:
+	var panel := Panel.new()
+	panel.position = Vector2(140, 468)
+	panel.size = Vector2(744, 104)
+	panel.add_theme_stylebox_override("panel", _style_box(Color(0.035, 0.02, 0.06, 0.98), Color(0.76, 0.55, 1.0, 0.95), 2, 8))
+	overlay_layer.add_child(panel)
+
+	_label(panel, "ЗАМЕНИТЬ НА ТАРО: выберите карту, затем любую клетку поля.", Vector2(10, 2), Vector2(724, 18), 10, Color(0.88, 0.80, 1.0), HORIZONTAL_ALIGNMENT_CENTER)
+	debug_tarot_buttons = {}
+	for i in range(TAROT_CHOICES.size()):
+		var tarot_id := String(TAROT_CHOICES[i])
+		var col := i % 6
+		var row := int(i / 6.0)
+		var button := _make_button(panel, _tarot_label(tarot_id), Vector2(6 + col * 122, 24 + row * 19), Vector2(116, 17))
+		button.add_theme_font_size_override("font_size", 8)
+		button.pressed.connect(_on_debug_tarot_choice.bind(tarot_id))
+		debug_tarot_buttons[tarot_id] = button
+	_style_choice_buttons(debug_tarot_buttons, debug_tarot_choice)
+
+
+func _tarot_label(tarot_id: String) -> String:
+	return tarot_id.trim_prefix("tarot_").replace("_", " ")
+
+
+func _on_debug_tarot_choice(tarot_id: String) -> void:
+	debug_tarot_choice = tarot_id
+	_render()
+
+
+func _draw_devil_overlay() -> void:
+	var panel := Panel.new()
+	panel.position = Vector2(200, 292)
+	panel.size = Vector2(624, 244)
+	panel.add_theme_stylebox_override("panel", _style_box(Color(0.035, 0.02, 0.06, 0.99), Color(0.76, 0.55, 1.0, 0.95), 2, 10))
+	overlay_layer.add_child(panel)
+
+	_label(panel, "THE DEVIL", Vector2(0, 8), Vector2(624, 24), 20, Color(0.88, 0.72, 1.0), HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, "Создать любую карту в свободной общей ячейке.", Vector2(20, 34), Vector2(584, 18), 10, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+
+	var suit_buttons := {}
+	var suits := [["c", "♣ КРЕСТИ"], ["s", "♠ ПИКИ"], ["h", "♥ ЧЕРВИ"], ["d", "♦ БУБИ"]]
+	for i in range(suits.size()):
+		var key := String(suits[i][0])
+		var button := _make_button(panel, String(suits[i][1]), Vector2(24 + i * 146, 60), Vector2(136, 28))
+		button.add_theme_font_size_override("font_size", 10)
+		button.pressed.connect(_on_devil_suit.bind(key))
+		suit_buttons[key] = button
+	_style_choice_buttons(suit_buttons, tarot_devil_suit)
+
+	var rank_buttons := {}
+	for i in range(13):
+		var rank := i + 2
+		var button := _make_button(panel, String(RANK_LABEL[rank]), Vector2(18 + i * 46, 104), Vector2(42, 28))
+		button.add_theme_font_size_override("font_size", 9)
+		button.pressed.connect(_on_devil_rank.bind(rank))
+		rank_buttons[rank] = button
+	_style_choice_buttons(rank_buttons, tarot_devil_rank)
+
+	var confirm := _make_button(panel, "ВЫЛОЖИТЬ КАРТУ", Vector2(212, 156), Vector2(200, 36))
+	confirm.add_theme_font_size_override("font_size", 12)
+	confirm.disabled = tarot_devil_suit.is_empty() or tarot_devil_rank == 0
+	confirm.pressed.connect(_confirm_devil)
+
+
+func _on_devil_suit(suit: String) -> void:
+	tarot_devil_suit = suit
+	_render()
+
+
+func _on_devil_rank(rank: int) -> void:
+	tarot_devil_rank = rank
+	_render()
+
+
+func _confirm_devil() -> void:
+	if tarot_devil_suit.is_empty() or tarot_devil_rank == 0:
+		return
+	_send_tarot_choice({"suit": tarot_devil_suit, "rank": tarot_devil_rank})
+
+
+func _display_grid_point(point: Vector2i) -> Vector2i:
+	if my_side == "black":
+		return Vector2i(board_size - point.x, board_size - point.y)
+	return point
+
+
+func _map_tower_direction(direction: String) -> String:
+	if my_side != "black":
+		return direction
+	return {
+		"left": "right",
+		"right": "left",
+		"up": "down",
+		"down": "up",
+	}.get(direction, direction)
+
+
+func _tower_direction_valid(point: Vector2i, visual_direction: String) -> bool:
+	var direction := _map_tower_direction(visual_direction)
+	var deltas := {
+		"left": Vector2i(-1, 0),
+		"right": Vector2i(1, 0),
+		"up": Vector2i(0, -1),
+		"down": Vector2i(0, 1),
+	}
+	if not deltas.has(direction):
+		return false
+	var delta: Vector2i = deltas[direction]
+	if delta.y == 0 and (point.y == 0 or point.y == board_size):
+		return false
+	if delta.x == 0 and (point.x == 0 or point.x == board_size):
+		return false
+	var next := point + delta
+	return next.x >= 0 and next.x <= board_size and next.y >= 0 and next.y <= board_size
+
+
+func _draw_tower_overlay() -> void:
+	var cell_px := _board_cell_size()
+	for gy in range(board_size + 1):
+		for gx in range(board_size + 1):
+			var point := Vector2i(gx, gy)
+			var shown := _display_grid_point(point)
+			var center := BOARD_RECT.position + Vector2(shown.x * cell_px, shown.y * cell_px)
+			var selected := point == tarot_tower_point
+			var size := 20.0 if selected else 14.0
+			var button := Button.new()
+			button.flat = true
+			button.position = center - Vector2(size * 0.5, size * 0.5)
+			button.size = Vector2(size, size)
+			button.focus_mode = Control.FOCUS_NONE
+			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			button.add_theme_stylebox_override("normal", _style_box(
+				Color(0.95, 0.79, 0.38, 0.95) if selected else Color(0.75, 0.62, 0.30, 0.55),
+				GOLD if selected else Color(0.55, 0.48, 0.28, 0.75),
+				1,
+				10
+			))
+			button.add_theme_stylebox_override("hover", _style_box(Color(1.0, 0.86, 0.48, 1.0), GOLD, 2, 10))
+			button.pressed.connect(_on_tower_point_pressed.bind(point))
+			overlay_layer.add_child(button)
+
+	if tarot_tower_point.x < 0:
+		return
+	var shown_point := _display_grid_point(tarot_tower_point)
+	var center := BOARD_RECT.position + Vector2(shown_point.x * cell_px, shown_point.y * cell_px)
+	var directions := [
+		["left", "←", Vector2(-40, -12)],
+		["right", "→", Vector2(16, -12)],
+		["up", "↑", Vector2(-12, -40)],
+		["down", "↓", Vector2(-12, 16)],
+	]
+	for entry in directions:
+		var direction := String(entry[0])
+		if not _tower_direction_valid(tarot_tower_point, direction):
+			continue
+		var button := _make_button(overlay_layer, String(entry[1]), center + Vector2(entry[2]), Vector2(24, 24))
+		button.add_theme_font_size_override("font_size", 13)
+		button.pressed.connect(_on_tower_direction_pressed.bind(direction))
+
+
+func _on_tower_point_pressed(point: Vector2i) -> void:
+	tarot_tower_point = point
+	_render()
+
+
+func _on_tower_direction_pressed(direction: String) -> void:
+	if tarot_tower_point.x < 0:
+		return
+	_send_tarot_choice({
+		"point": [tarot_tower_point.x, tarot_tower_point.y],
+		"direction": _map_tower_direction(direction),
+	})
 
 
 func _draw_network_overlay() -> void:
@@ -2058,7 +2639,12 @@ func _draw_game_over_overlay() -> void:
 	var winning_line := "Комбинации обоих игроков равны"
 	if winner != "draw":
 		winning_line = "Победная комбинация: " + String(result.get("winner_name", ""))
-	_label(panel, winning_line, Vector2(0, 92), Vector2(660, 26), 16, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	var winning_label := _label(panel, winning_line, Vector2(20, 88), Vector2(620, 32), 16, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	var result_note := String(result.get("note", ""))
+	if not result_note.is_empty():
+		winning_label.text += " · " + result_note
+		winning_label.add_theme_font_size_override("font_size", 11)
+		winning_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 	var own_result: Dictionary = result.get(my_side, {})
 	var opponent_result: Dictionary = result.get(opponent_side, {})
@@ -2167,6 +2753,8 @@ func _update_status() -> void:
 					hint_label.text = server_error
 				elif pending_action:
 					hint_label.text = "Ход отправлен. Ожидаем ответ сервера..."
+				elif not tarot_pending.is_empty():
+					hint_label.text = _tarot_pending_hint()
 				elif not special_mode.is_empty():
 					hint_label.text = (
 						"Выберите общую карту слева для ликвидации."
@@ -2178,7 +2766,10 @@ func _update_status() -> void:
 				else:
 					var castle_id := my_side + "_castle"
 					if selected_piece_id == castle_id and pieces.has(castle_id):
-						hint_label.text = _movement_hint(selected_piece_id) + " Дуги — поворот."
+						if match_cannon_range == 2:
+							hint_label.text = _movement_hint(selected_piece_id) + " Дуги — поворот."
+						else:
+							hint_label.text = _movement_hint(selected_piece_id) + " Пушка 3×3 не поворачивается."
 					elif not selected_piece_id.is_empty():
 						hint_label.text = _movement_hint(selected_piece_id)
 					elif not _has_any_action(my_side):
@@ -2200,7 +2791,7 @@ func _update_status() -> void:
 	collect_button.text = (
 		"ОТМЕНА"
 		if not special_mode.is_empty()
-		else ("СБРОСИТЬ ТАРО" if tarot_ready else "ВЗЯТЬ КАРТУ")
+		else ("ПРИМЕНИТЬ ТАРО" if tarot_ready else "ВЗЯТЬ КАРТУ")
 	)
 	collect_button.disabled = (
 		not _can_interact()
@@ -2213,6 +2804,11 @@ func _update_status() -> void:
 		else "НОВАЯ ИГРА"
 	)
 	action_button.visible = network_state == "playing"
+	debug_tarot_button.visible = (
+		network_state == "playing"
+		and not game_over
+		and tarot_pending.is_empty()
+	)
 
 
 func _update_player_labels() -> void:
@@ -2229,8 +2825,31 @@ func _update_player_labels() -> void:
 	opponent_info_label.add_theme_color_override("font_color", PLAYER_COLORS.get(opponent_side, TEXT_DIM))
 
 
-func _movement_hint(piece_id: String) -> String:
-	match _movement_mode(piece_id):
+func _tarot_pending_hint() -> String:
+	match _tarot_effect():
+		"chariot":
+			return "Таро: выберите свободную клетку."
+		"strength":
+			return "Таро: выберите карту, номинал +1."
+		"hanged_man":
+			return "Таро: выберите карту, номинал −1."
+		"wheel":
+			if tarot_wheel_index < 0:
+				return "Таро: выберите карту в руке."
+			return "Таро: выберите карту на поле."
+		"star", "moon", "sun", "world":
+			return "Таро: выберите карту слева."
+		"devil":
+			return "Таро: выберите масть и номинал."
+		"tower":
+			if tarot_tower_point.x < 0:
+				return "Таро: выберите точку стенки."
+			return "Таро: выберите направление стенки."
+		_:
+			return "Выберите цель для эффекта таро."
+
+
+func _movement_hint(piece_id: String) -> String:	match _movement_mode(piece_id):
 		"knight":
 			return "Валет: ход коня."
 		"bishop":
