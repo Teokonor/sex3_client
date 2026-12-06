@@ -41,6 +41,7 @@ const PIECE_NAMES := {
 	"black_king": "Чёрная фигура",
 	"black_castle": "Чёрная пушка",
 }
+const NICKNAME_FORBIDDEN := ",~/'\"\\:<>|?*"
 const TAROT_CHOICES := [
 	"tarot_fool", "tarot_magician", "tarot_high_priestess", "tarot_empress",
 	"tarot_emperor", "tarot_hierophant", "tarot_lovers", "tarot_chariot",
@@ -143,6 +144,26 @@ var walls: Array = []
 var debug_tarot_mode := false
 var debug_tarot_choice := ""
 var debug_tarot_buttons: Dictionary = {}
+var replay_browser_open := false
+var replay_server_mode := ""
+var replay_items: Array = []
+var replay_loading := false
+var replay_error := ""
+var replay_year := ""
+var replay_month := ""
+var replay_day := ""
+var replay_search := ""
+var replay_socket: WebSocketPeer = null
+var replay_pending_request: Dictionary = {}
+var replay_data: Dictionary = {}
+var replay_states: Array = []
+var replay_index := 0
+var replay_mode := false
+var replay_rules_visible := false
+var replay_rules_text := ""
+var replay_year_option: OptionButton
+var replay_month_option: OptionButton
+var replay_day_option: OptionButton
 var selected_piece_id := ""
 var special_mode := ""
 var pieces_hidden := false
@@ -180,6 +201,13 @@ var king_hp_buttons: Dictionary = {}
 var castle_hp_buttons: Dictionary = {}
 var server_mode := "global"
 var server_url := GLOBAL_SERVER_URL
+var nickname := ""
+var my_nickname := ""
+var opponent_nickname := ""
+var nickname_error := ""
+var nickname_input: LineEdit
+var replay_search_input: LineEdit
+var front_layer: Control
 var card_texture_cache: Dictionary = {}
 
 var board_layer: Control
@@ -220,6 +248,7 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_load_server_setting()
 	_load_game_settings()
+	_load_nickname()
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("--server="):
 			server_url = argument.substr("--server=".length())
@@ -243,6 +272,7 @@ func _center_window() -> void:
 
 func _process(_delta: float) -> void:
 	_poll_network()
+	_poll_replay_socket()
 
 
 func _input(event: InputEvent) -> void:
@@ -282,6 +312,8 @@ func _build_static_ui() -> void:
 	ui_layer = _make_full_layer("UILayer")
 	rules_layer = _make_full_layer("RulesLayer")
 	overlay_layer = _make_full_layer("OverlayLayer")
+	front_layer = _make_full_layer("FrontLayer")
+	_build_profile_inputs()
 
 	# Заголовок и подпись.
 	_label(ui_layer, "ПОКЕРНЫЙ ДВОР", Vector2(28, 16), Vector2(280, 30), 20, GOLD)
@@ -433,6 +465,89 @@ func _make_full_layer(layer_name: String) -> Control:
 	return layer
 
 
+func _build_profile_inputs() -> void:
+	nickname_input = LineEdit.new()
+	nickname_input.text = nickname
+	nickname_input.placeholder_text = "Введите никнейм (1–20 символов)"
+	nickname_input.max_length = 20
+	nickname_input.size = Vector2(480, 32)
+	nickname_input.mouse_filter = Control.MOUSE_FILTER_STOP
+	nickname_input.add_theme_font_size_override("font_size", 14)
+	nickname_input.add_theme_color_override("font_color", TEXT_MAIN)
+	nickname_input.add_theme_color_override("font_placeholder_color", Color(0.62, 0.68, 0.60, 0.65))
+	nickname_input.add_theme_stylebox_override("normal", _style_box(Color(0.02, 0.06, 0.04, 0.96), Color(0.55, 0.49, 0.29, 0.8), 1, 6))
+	nickname_input.add_theme_stylebox_override("focus", _style_box(Color(0.035, 0.10, 0.065, 0.98), GOLD, 2, 6))
+	nickname_input.text_changed.connect(_on_nickname_changed)
+	front_layer.add_child(nickname_input)
+
+	replay_search_input = LineEdit.new()
+	replay_search_input.placeholder_text = "Поиск по никнейму игрока"
+	replay_search_input.max_length = 20
+	replay_search_input.size = Vector2(420, 30)
+	replay_search_input.mouse_filter = Control.MOUSE_FILTER_STOP
+	replay_search_input.add_theme_font_size_override("font_size", 12)
+	replay_search_input.add_theme_color_override("font_color", TEXT_MAIN)
+	replay_search_input.add_theme_stylebox_override("normal", _style_box(Color(0.02, 0.06, 0.04, 0.96), Color(0.55, 0.49, 0.29, 0.8), 1, 6))
+	replay_search_input.add_theme_stylebox_override("focus", _style_box(Color(0.035, 0.10, 0.065, 0.98), GOLD, 2, 6))
+	replay_search_input.text_changed.connect(_on_replay_search_changed)
+	front_layer.add_child(replay_search_input)
+
+
+func _load_nickname() -> void:
+	var config := ConfigFile.new()
+	if config.load(SETTINGS_PATH) == OK:
+		nickname = String(config.get_value("profile", "nickname", "")).strip_edges()
+	if nickname.length() > 20:
+		nickname = nickname.substr(0, 20)
+
+
+func _save_nickname() -> void:
+	var config := ConfigFile.new()
+	config.load(SETTINGS_PATH)
+	config.set_value("profile", "nickname", nickname)
+	config.save(SETTINGS_PATH)
+
+
+func _nickname_valid() -> bool:
+	var value := nickname.strip_edges()
+	if value.length() < 1 or value.length() > 20:
+		return false
+	for index in range(value.length()):
+		var code := value.unicode_at(index)
+		if code < 32:
+			return false
+		if NICKNAME_FORBIDDEN.find(value[index]) != -1:
+			return false
+	return true
+
+
+func _on_nickname_changed(_text: String) -> void:
+	nickname = nickname_input.text.strip_edges()
+	nickname_error = ""
+	if not _nickname_valid():
+		nickname_error = "Ник: 1–20 символов без , ~ / ' \" \\ : < > | ? *"
+	else:
+		_save_nickname()
+	_render()
+
+
+func _update_front_controls() -> void:
+	if nickname_input == null or replay_search_input == null:
+		return
+	var lobby_visible := (
+		network_state == "idle"
+		and not show_create_panel
+		and not replay_browser_open
+		and not replay_mode
+	)
+	nickname_input.visible = lobby_visible
+	if lobby_visible:
+		nickname_input.position = Vector2(272, 252)
+	replay_search_input.visible = replay_browser_open and not replay_mode
+	if replay_search_input.visible:
+		replay_search_input.position = Vector2(292, 146)
+
+
 # ---------------------------------------------------------------------------
 # Сеть и состояние матча
 # ---------------------------------------------------------------------------
@@ -558,6 +673,7 @@ func _start_matchmaking(request: Dictionary) -> void:
 	_clear_game_view()
 	network_state = "connecting"
 	pending_request = request.duplicate(true)
+	pending_request["nickname"] = nickname
 	_render()
 
 	if socket != null:
@@ -684,6 +800,8 @@ func _handle_server_text(text: String) -> void:
 func _apply_server_state(state: Dictionary) -> void:
 	my_side = String(state.get("you", ""))
 	opponent_side = String(state.get("opponent", _other_player(my_side)))
+	my_nickname = String(state.get("nickname", my_side))
+	opponent_nickname = String(state.get("opponent_nickname", opponent_side))
 	var settings_payload = state.get("settings", {})
 	if settings_payload is Dictionary:
 		match_cannon_range = int(settings_payload.get("cannon_range", 2))
@@ -816,6 +934,8 @@ func _texture_for_card(card_id: String) -> Texture2D:
 
 func _clear_game_view() -> void:
 	board_size = 5
+	my_nickname = ""
+	opponent_nickname = ""
 	board = []
 	for _i in range(board_size * board_size):
 		board.append(null)
@@ -896,6 +1016,7 @@ func _can_interact() -> bool:
 		network_state == "playing"
 		and not game_over
 		and not pending_action
+		and not replay_mode
 		and my_side != ""
 		and current_player == my_side
 		and tarot_pending.is_empty()
@@ -907,6 +1028,7 @@ func _can_choose_tarot() -> bool:
 		network_state == "playing"
 		and not game_over
 		and not pending_action
+		and not replay_mode
 		and my_side != ""
 		and current_player == my_side
 		and not tarot_pending.is_empty()
@@ -1057,6 +1179,10 @@ func _on_debug_tarot_pressed() -> void:
 
 
 func _on_create_match_pressed() -> void:
+	if not _nickname_valid():
+		nickname_error = "Сначала введите корректный никнейм."
+		_render()
+		return
 	network_state = "idle"
 	show_create_panel = true
 	refill_mode = String(game_settings.get("refill_mode", "immediate"))
@@ -1073,6 +1199,10 @@ func _on_create_match_pressed() -> void:
 
 
 func _on_find_match_pressed() -> void:
+	if not _nickname_valid():
+		nickname_error = "Сначала введите корректный никнейм."
+		_render()
+		return
 	show_create_panel = false
 	_start_matchmaking({"type": "find_match"})
 
@@ -1181,6 +1311,10 @@ func _create_settings_error() -> String:
 
 
 func _confirm_create_match() -> void:
+	if not _nickname_valid():
+		nickname_error = "Сначала введите корректный никнейм."
+		_render()
+		return
 	if not _create_settings_error().is_empty():
 		return
 	game_settings["refill_mode"] = refill_mode
@@ -1575,6 +1709,12 @@ func _render() -> void:
 		_clear(pieces_layer)
 		_clear(walls_layer)
 		_render_empress()
+		if replay_mode:
+			if replay_rules_visible:
+				_draw_replay_rules()
+			else:
+				_draw_replay_controls()
+		_update_front_controls()
 		return
 	_render_board()
 	_render_slots()
@@ -1583,6 +1723,7 @@ func _render() -> void:
 	_render_walls()
 	_render_overlay()
 	_update_status()
+	_update_front_controls()
 
 
 func _empress_active() -> bool:
@@ -2105,6 +2246,17 @@ func _render_overlay() -> void:
 		_draw_exit_confirm_overlay()
 		return
 
+	if replay_mode:
+		if replay_rules_visible:
+			_draw_replay_rules()
+		else:
+			_draw_replay_controls()
+		return
+
+	if replay_browser_open:
+		_draw_replay_browser()
+		return
+
 	if rules_expanded:
 		return
 
@@ -2175,8 +2327,8 @@ func _draw_lobby_overlay() -> void:
 	overlay_layer.add_child(dim)
 
 	var panel := Panel.new()
-	panel.position = Vector2(232, 120)
-	panel.size = Vector2(560, 300)
+	panel.position = Vector2(232, 80)
+	panel.size = Vector2(560, 380)
 	panel.add_theme_stylebox_override("panel", _style_box(Color(0.025, 0.070, 0.048, 0.98), PANEL_BORDER, 2, 14))
 	overlay_layer.add_child(panel)
 
@@ -2195,14 +2347,30 @@ func _draw_lobby_overlay() -> void:
 	global_button.pressed.connect(_select_server_mode.bind("global"))
 	_style_server_button(global_button, "global")
 
-	var create_button := _make_button(panel, "СОЗДАТЬ МАТЧ", Vector2(40, 170), Vector2(230, 48))
+	_label(panel, "НИКНЕЙМ", Vector2(0, 150), Vector2(560, 20), 11, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+	var nick_valid := _nickname_valid()
+	var nick_message := nickname_error
+	if nick_message.is_empty() and not nick_valid:
+		nick_message = "Введите никнейм: 1–20 символов."
+	if not nick_message.is_empty():
+		_label(panel, nick_message, Vector2(30, 206), Vector2(500, 16), 9, Color(1.0, 0.45, 0.40), HORIZONTAL_ALIGNMENT_CENTER)
+
+	var create_button := _make_button(panel, "СОЗДАТЬ МАТЧ", Vector2(40, 226), Vector2(230, 48))
 	create_button.add_theme_font_size_override("font_size", 16)
+	create_button.disabled = not nick_valid
+	create_button.tooltip_text = "Сначала введите никнейм"
 	create_button.pressed.connect(_on_create_match_pressed)
-	var find_button := _make_button(panel, "НАЙТИ МАТЧ", Vector2(290, 170), Vector2(230, 48))
+	var find_button := _make_button(panel, "НАЙТИ МАТЧ", Vector2(290, 226), Vector2(230, 48))
 	find_button.add_theme_font_size_override("font_size", 16)
+	find_button.disabled = not nick_valid
+	find_button.tooltip_text = "Сначала введите никнейм"
 	find_button.pressed.connect(_on_find_match_pressed)
 
-	_label(panel, "Выбор сервера сохраняется для следующих запусков.", Vector2(40, 246), Vector2(480, 20), 10, Color(0.60, 0.66, 0.58), HORIZONTAL_ALIGNMENT_CENTER)
+	var replay_button := _make_button(panel, "СМОТРЕТЬ ПОВТОР", Vector2(165, 290), Vector2(230, 34))
+	replay_button.add_theme_font_size_override("font_size", 12)
+	replay_button.pressed.connect(_open_replay_browser)
+
+	_label(panel, "Выбор сервера сохраняется для следующих запусков.", Vector2(40, 344), Vector2(480, 20), 10, Color(0.60, 0.66, 0.58), HORIZONTAL_ALIGNMENT_CENTER)
 
 
 func _draw_create_match_overlay() -> void:
@@ -2545,6 +2713,446 @@ func _on_tower_direction_pressed(direction: String) -> void:
 	})
 
 
+func _open_replay_browser() -> void:
+	if socket != null:
+		socket.close()
+		socket = null
+	if replay_socket != null:
+		replay_socket.close()
+		replay_socket = null
+	replay_browser_open = true
+	replay_mode = false
+	replay_server_mode = ""
+	replay_items = []
+	replay_loading = false
+	replay_error = ""
+	replay_year = ""
+	replay_month = ""
+	replay_day = ""
+	replay_search = ""
+	if replay_search_input != null:
+		replay_search_input.text = ""
+	network_state = "idle"
+	show_create_panel = false
+	_render()
+
+
+func _close_replay_browser() -> void:
+	if replay_socket != null:
+		replay_socket.close()
+		replay_socket = null
+	replay_browser_open = false
+	replay_loading = false
+	replay_error = ""
+	replay_server_mode = ""
+	replay_items = []
+	if replay_search_input != null:
+		replay_search_input.text = ""
+	replay_search = ""
+	_render()
+
+
+func _replay_connect(mode: String) -> void:
+	if mode != "local" and mode != "global":
+		return
+	if replay_socket != null:
+		replay_socket.close()
+		replay_socket = null
+	replay_server_mode = mode
+	replay_items = []
+	replay_loading = true
+	replay_error = ""
+	replay_year = ""
+	replay_month = ""
+	replay_day = ""
+	var url := LOCAL_SERVER_URL if mode == "local" else GLOBAL_SERVER_URL
+	replay_socket = WebSocketPeer.new()
+	replay_socket.inbound_buffer_size = 8 * 1024 * 1024
+	replay_socket.outbound_buffer_size = 8 * 1024 * 1024
+	replay_pending_request = {"type": "list_replays"}
+	var error := replay_socket.connect_to_url(url)
+	if error != OK:
+		replay_socket = null
+		replay_pending_request = {}
+		replay_loading = false
+		replay_error = "Не удалось подключиться к серверу повторов."
+	_render()
+
+
+func _poll_replay_socket() -> void:
+	if replay_socket == null:
+		return
+	replay_socket.poll()
+	var state := replay_socket.get_ready_state()
+	if state == WebSocketPeer.STATE_OPEN:
+		while replay_socket != null and replay_socket.get_available_packet_count() > 0:
+			var packet := replay_socket.get_packet()
+			if replay_socket.was_string_packet():
+				_handle_replay_text(packet.get_string_from_utf8())
+		if replay_socket == null:
+			return
+		if not replay_pending_request.is_empty():
+			var pending := replay_pending_request
+			replay_pending_request = {}
+			if replay_socket.send_text(JSON.stringify(pending)) != OK:
+				replay_loading = false
+				replay_error = "Не удалось отправить запрос повторов."
+				_render()
+	elif state == WebSocketPeer.STATE_CLOSED:
+		if replay_loading:
+			replay_loading = false
+			replay_error = "Соединение с сервером повторов потеряно."
+			_render()
+		replay_socket = null
+
+
+func _handle_replay_text(text: String) -> void:
+	var parsed = JSON.parse_string(text)
+	if not parsed is Dictionary:
+		return
+	var message: Dictionary = parsed
+	match String(message.get("type", "")):
+		"replays":
+			var items = message.get("items", [])
+			replay_items = items if items is Array else []
+			replay_loading = false
+			replay_error = ""
+			_render()
+		"replay":
+			var data = message.get("replay")
+			if data is Dictionary:
+				_begin_replay(data)
+			else:
+				replay_loading = false
+				replay_error = "Некорректный файл повтора."
+				_render()
+		"error":
+			replay_loading = false
+			replay_error = String(message.get("message", "Ошибка сервера повторов."))
+			_render()
+
+
+func _request_replay(replay_id: String) -> void:
+	if replay_socket == null or replay_socket.get_ready_state() != WebSocketPeer.STATE_OPEN:
+		replay_error = "Нет соединения с сервером повторов."
+		_render()
+		return
+	replay_pending_request = {"type": "get_replay", "id": replay_id}
+	replay_loading = true
+	_render()
+
+
+func _begin_replay(data: Dictionary) -> void:
+	var states = data.get("states", [])
+	if not states is Array or states.is_empty():
+		replay_loading = false
+		replay_error = "В повторе нет состояний партии."
+		_render()
+		return
+	if replay_socket != null:
+		replay_socket.close()
+		replay_socket = null
+	if socket != null:
+		socket.close()
+		socket = null
+	replay_data = data
+	replay_states = states
+	replay_index = 0
+	replay_rules_text = String(data.get("rules_text", "Правила партии не сохранены."))
+	replay_browser_open = false
+	replay_mode = true
+	replay_rules_visible = true
+	replay_loading = false
+	replay_error = ""
+	_apply_replay_state(0)
+
+
+func _apply_replay_state(index: int) -> void:
+	if replay_states.is_empty():
+		return
+	replay_index = clampi(index, 0, replay_states.size() - 1)
+	var state_value = replay_states[replay_index]
+	if not state_value is Dictionary:
+		return
+	_apply_server_state(state_value)
+	my_side = "white"
+	opponent_side = "black"
+	network_state = "playing"
+	pending_action = false
+	selected_piece_id = ""
+	special_mode = ""
+	tarot_pending = {}
+	_render()
+
+
+func _replay_step(step: int) -> void:
+	_apply_replay_state(replay_index + step)
+
+
+func _close_replay() -> void:
+	replay_mode = false
+	replay_rules_visible = false
+	replay_data = {}
+	replay_states = []
+	replay_index = 0
+	replay_rules_text = ""
+	_enter_lobby()
+
+
+func _draw_replay_rules() -> void:
+	var dim := ColorRect.new()
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.005, 0.012, 0.008, 0.86)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	overlay_layer.add_child(dim)
+
+	var panel := Panel.new()
+	panel.position = Vector2(180, 50)
+	panel.size = Vector2(664, 470)
+	panel.add_theme_stylebox_override("panel", _style_box(Color(0.025, 0.070, 0.048, 0.99), PANEL_BORDER, 2, 12))
+	overlay_layer.add_child(panel)
+	_label(panel, "ПРАВИЛА ЭТОЙ ПАРТИИ", Vector2(0, 12), Vector2(664, 30), 22, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	var rules := _label(panel, replay_rules_text, Vector2(24, 50), Vector2(616, 330), 11, TEXT_MAIN)
+	rules.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rules.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	rules.clip_text = true
+	var button := _make_button(panel, "ПЕРЕЙТИ К ПАРТИИ", Vector2(212, 410), Vector2(240, 40))
+	button.add_theme_font_size_override("font_size", 14)
+	button.pressed.connect(_dismiss_replay_rules)
+
+
+func _dismiss_replay_rules() -> void:
+	replay_rules_visible = false
+	_render()
+
+
+func _draw_replay_controls() -> void:
+	var strip := ColorRect.new()
+	strip.position = Vector2(758, 478)
+	strip.size = Vector2(244, 72)
+	strip.color = Color(0.012, 0.035, 0.024, 0.92)
+	strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	overlay_layer.add_child(strip)
+	_label(
+		overlay_layer,
+		"ПОВТОР · ход %d из %d" % [replay_index, maxi(0, replay_states.size() - 1)],
+		Vector2(0, 462),
+		Vector2(1024, 22),
+		13,
+		GOLD,
+		HORIZONTAL_ALIGNMENT_CENTER
+	)
+	var back := _make_button(overlay_layer, "<<", Vector2(768, 488), Vector2(100, 52))
+	back.add_theme_font_size_override("font_size", 26)
+	back.disabled = replay_index <= 0
+	back.pressed.connect(_replay_step.bind(-1))
+	var forward := _make_button(overlay_layer, ">>", Vector2(878, 488), Vector2(100, 52))
+	forward.add_theme_font_size_override("font_size", 26)
+	forward.disabled = replay_index >= replay_states.size() - 1
+	forward.pressed.connect(_replay_step.bind(1))
+
+	var close := _make_button(overlay_layer, "X", Vector2(958, 24), Vector2(34, 28))
+	close.add_theme_font_size_override("font_size", 15)
+	close.add_theme_color_override("font_color", Color(1.0, 0.72, 0.62))
+	close.add_theme_stylebox_override("normal", _style_box(Color(0.16, 0.045, 0.035, 0.98), Color(0.85, 0.35, 0.28, 0.95), 1, 6))
+	close.add_theme_stylebox_override("hover", _style_box(Color(0.28, 0.07, 0.05, 1.0), Color(1.0, 0.55, 0.40), 2, 6))
+	close.tooltip_text = "Закрыть повтор"
+	close.pressed.connect(_close_replay)
+
+
+func _add_replay_option(option: OptionButton, all_text: String, values: Array, selected: String) -> void:
+	option.add_item(all_text)
+	option.set_item_metadata(0, "")
+	var selected_index := 0
+	for i in range(values.size()):
+		var value := String(values[i])
+		option.add_item(value)
+		option.set_item_metadata(i + 1, value)
+		if value == selected:
+			selected_index = i + 1
+	option.select(selected_index)
+	option.add_theme_font_size_override("font_size", 11)
+
+
+func _replay_years() -> Array:
+	var values := {}
+	for item in replay_items:
+		var started := String(item.get("started_at", ""))
+		if started.length() >= 4:
+			values[started.substr(0, 4)] = true
+	var list := values.keys()
+	list.sort()
+	list.reverse()
+	return list
+
+
+func _replay_months() -> Array:
+	var values := {}
+	for item in replay_items:
+		var started := String(item.get("started_at", ""))
+		if started.length() >= 7 and (replay_year.is_empty() or started.substr(0, 4) == replay_year):
+			values[started.substr(5, 2)] = true
+	var list := values.keys()
+	list.sort()
+	list.reverse()
+	return list
+
+
+func _replay_days() -> Array:
+	var values := {}
+	for item in replay_items:
+		var started := String(item.get("started_at", ""))
+		if started.length() < 10:
+			continue
+		if not replay_year.is_empty() and started.substr(0, 4) != replay_year:
+			continue
+		if not replay_month.is_empty() and started.substr(5, 2) != replay_month:
+			continue
+		values[started.substr(8, 2)] = true
+	var list := values.keys()
+	list.sort()
+	list.reverse()
+	return list
+
+
+func _filtered_replays() -> Array:
+	var result: Array = []
+	var needle := replay_search.strip_edges().to_lower()
+	for item in replay_items:
+		var started := String(item.get("started_at", ""))
+		if not replay_year.is_empty() and started.substr(0, 4) != replay_year:
+			continue
+		if not replay_month.is_empty() and started.substr(5, 2) != replay_month:
+			continue
+		if not replay_day.is_empty() and started.substr(8, 2) != replay_day:
+			continue
+		if not needle.is_empty():
+			var white := String(item.get("white", "")).to_lower()
+			var black := String(item.get("black", "")).to_lower()
+			if needle not in white and needle not in black:
+				continue
+		result.append(item)
+	result.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return String(a.get("started_at", "")) > String(b.get("started_at", ""))
+	)
+	return result
+
+
+func _on_replay_search_changed(text: String) -> void:
+	replay_search = text
+	_render()
+
+
+func _on_replay_year_selected(index: int) -> void:
+	replay_year = String(replay_year_option.get_item_metadata(index))
+	replay_month = ""
+	replay_day = ""
+	_render()
+
+
+func _on_replay_month_selected(index: int) -> void:
+	replay_month = String(replay_month_option.get_item_metadata(index))
+	replay_day = ""
+	_render()
+
+
+func _on_replay_day_selected(index: int) -> void:
+	replay_day = String(replay_day_option.get_item_metadata(index))
+	_render()
+
+
+func _draw_replay_browser() -> void:
+	var dim := ColorRect.new()
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.005, 0.012, 0.008, 0.82)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	overlay_layer.add_child(dim)
+
+	var panel := Panel.new()
+	panel.position = Vector2(112, 40)
+	panel.size = Vector2(800, 500)
+	panel.add_theme_stylebox_override("panel", _style_box(Color(0.025, 0.070, 0.048, 0.99), PANEL_BORDER, 2, 12))
+	overlay_layer.add_child(panel)
+
+	_label(panel, "ПОВТОРЫ", Vector2(0, 10), Vector2(800, 28), 22, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, "СЕРВЕР", Vector2(24, 44), Vector2(100, 18), 11, TEXT_DIM)
+	var local_button := _make_button(panel, "ЛОКАЛ", Vector2(130, 62), Vector2(100, 30))
+	local_button.add_theme_font_size_override("font_size", 10)
+	local_button.pressed.connect(_replay_connect.bind("local"))
+	_style_server_button(local_button, "local")
+	var global_button := _make_button(panel, "ГЛОБАЛ", Vector2(240, 62), Vector2(100, 30))
+	global_button.add_theme_font_size_override("font_size", 10)
+	global_button.pressed.connect(_replay_connect.bind("global"))
+	_style_server_button(global_button, "global")
+	if not replay_server_mode.is_empty():
+		# Подсветить выбранный в меню повторов сервер.
+		var selected_button := local_button if replay_server_mode == "local" else global_button
+		selected_button.add_theme_stylebox_override("normal", _style_box(Color(0.10, 0.26, 0.16, 0.98), GOLD, 2, 6))
+
+	var years := _replay_years()
+	replay_year_option = OptionButton.new()
+	replay_year_option.position = Vector2(390, 62)
+	replay_year_option.size = Vector2(120, 30)
+	_add_replay_option(replay_year_option, "Все годы", years, replay_year)
+	replay_year_option.item_selected.connect(_on_replay_year_selected)
+	panel.add_child(replay_year_option)
+
+	var months := _replay_months()
+	replay_month_option = OptionButton.new()
+	replay_month_option.position = Vector2(520, 62)
+	replay_month_option.size = Vector2(120, 30)
+	_add_replay_option(replay_month_option, "Все месяцы", months, replay_month)
+	replay_month_option.item_selected.connect(_on_replay_month_selected)
+	panel.add_child(replay_month_option)
+
+	var days := _replay_days()
+	replay_day_option = OptionButton.new()
+	replay_day_option.position = Vector2(650, 62)
+	replay_day_option.size = Vector2(120, 30)
+	_add_replay_option(replay_day_option, "Все дни", days, replay_day)
+	replay_day_option.item_selected.connect(_on_replay_day_selected)
+	panel.add_child(replay_day_option)
+
+	_label(panel, "Поиск по никнейму игрока:", Vector2(24, 104), Vector2(260, 18), 10, TEXT_DIM)
+	if replay_server_mode.is_empty():
+		_label(panel, "Выберите сервер, чтобы загрузить список повторов.", Vector2(0, 220), Vector2(800, 30), 14, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+	elif replay_loading:
+		_label(panel, "Загрузка...", Vector2(0, 220), Vector2(800, 30), 14, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+	elif not replay_error.is_empty():
+		_label(panel, replay_error, Vector2(40, 220), Vector2(720, 30), 12, Color(1.0, 0.45, 0.40), HORIZONTAL_ALIGNMENT_CENTER)
+	else:
+		var filtered := _filtered_replays()
+		if filtered.is_empty():
+			_label(panel, "Повторы не найдены.", Vector2(0, 220), Vector2(800, 30), 14, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+		else:
+			var scroll := ScrollContainer.new()
+			scroll.position = Vector2(20, 146)
+			scroll.size = Vector2(760, 280)
+			scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+			panel.add_child(scroll)
+			var list := VBoxContainer.new()
+			list.custom_minimum_size = Vector2(740, 0)
+			list.add_theme_constant_override("separation", 4)
+			scroll.add_child(list)
+			for item in filtered:
+				var started := String(item.get("started_at", "")).replace("T", " ")
+				if started.length() >= 16:
+					started = started.substr(0, 16)
+				var label := "%-16s  %s vs %s  ·  %s" % [
+					started,
+					String(item.get("white", "?")),
+					String(item.get("black", "?")),
+					String(item.get("result", "")),
+				]
+				var button := _make_button(list, label, Vector2.ZERO, Vector2(740, 28))
+				button.add_theme_font_size_override("font_size", 10)
+				button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+				button.pressed.connect(_request_replay.bind(String(item.get("id", ""))))
+
+	var close_button := _make_button(panel, "НАЗАД", Vector2(320, 440), Vector2(160, 36))
+	close_button.pressed.connect(_close_replay_browser)
+
+
 func _draw_network_overlay() -> void:
 	var dim := ColorRect.new()
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -2708,6 +3316,33 @@ func _update_status() -> void:
 	_update_hearts()
 	_update_player_labels()
 
+	if replay_mode:
+		turn_label.text = "ПОВТОР"
+		turn_label.add_theme_color_override("font_color", GOLD)
+		hint_label.text = "Ход %d из %d" % [replay_index, maxi(0, replay_states.size() - 1)]
+		if game_over and not result.is_empty():
+			var replay_winner := String(result.get("winner", ""))
+			if replay_winner == my_side:
+				hint_label.text += " · победа " + my_nickname
+			elif replay_winner == opponent_side:
+				hint_label.text += " · победа " + opponent_nickname
+			elif replay_winner == "draw":
+				hint_label.text += " · ничья"
+		var filled_replay := 0
+		for card in community:
+			if card != null:
+				filled_replay += 1
+		table_label.text = "Общие карты: %d / 5" % filled_replay
+		deck_label.text = "В колоде: %d · сброс: %d" % [deck_count, discard_count]
+		collect_button.visible = false
+		skip_button.visible = false
+		action_button.visible = false
+		debug_tarot_button.visible = false
+		hide_pieces_button.visible = true
+		return
+
+	collect_button.visible = true
+
 	match network_state:
 		"idle":
 			turn_label.text = "НЕТ МАТЧА"
@@ -2819,8 +3454,8 @@ func _update_player_labels() -> void:
 		opponent_info_label.add_theme_color_override("font_color", TEXT_DIM)
 		return
 
-	own_hand_label.text = "ВАША РУКА · " + PLAYER_NAMES[my_side]
-	opponent_info_label.text = "СОПЕРНИК · " + PLAYER_NAMES.get(opponent_side, "")
+	own_hand_label.text = my_nickname if not my_nickname.is_empty() else "ВАША РУКА"
+	opponent_info_label.text = opponent_nickname if not opponent_nickname.is_empty() else "СОПЕРНИК"
 	own_hand_label.add_theme_color_override("font_color", PLAYER_COLORS[my_side])
 	opponent_info_label.add_theme_color_override("font_color", PLAYER_COLORS.get(opponent_side, TEXT_DIM))
 
