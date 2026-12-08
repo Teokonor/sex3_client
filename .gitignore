@@ -12,8 +12,6 @@
 
 # Exported builds and editor temp files
 export.cfg
-export_presets.cfg
-*.pck
 export/
 build/
 dist/

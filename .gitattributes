@@ -1,2 +1,6 @@
 # Normalize EOL for all files that Git considers text files.
 * text=auto eol=lf
+
+# Runtime package is binary and must be committed as-is.
+*.pck binary
+*.exe binary
