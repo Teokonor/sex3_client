@@ -7,15 +7,43 @@ const LOCAL_SERVER_URL := "ws://127.0.0.1:3322/ws"
 const GLOBAL_SERVER_URL := "ws://176.53.245.145:3322/ws"
 # Формат: 0.x.y. Второе число меняется при изменениях сервера,
 # третье — при изменениях только клиента.
-const CLIENT_VERSION := "0.1.0"
+const CLIENT_VERSION := "0.2.0"
 
-const VERSION_HISTORY_TEXT := """0.1.0
+const VERSION_HISTORY_TEXT := """0.2.0
+• Размер стола вместо общих ячеек.
+• Активные карты таро на столе.
+• Эффект The Magician: стрит и флеш из 4 карт.
+• Пресет «Безудержное веселье».
+• Таймер 3+20 по умолчанию.
+
+0.1.0
 • Таблица лидеров.
 • История версий.
 • Пресеты создания матча.
 
 0.0.0
 • Базовый релиз: таро, Эло, повторы, таймер, настройки партии."""
+
+const COMBINATIONS_TEXT := """ПОКЕРНЫЕ КОМБИНАЦИИ
+
+В конце партии сравниваются 5 лучших карт из 2 карт руки и общих карт стола.
+
+1. Роял-флеш — 10, J, Q, K, A одной масти.
+2. Стрит-флеш — 5 карт подряд одной масти.
+3. Каре — 4 карты одного достоинства.
+4. Фулл-хаус — тройка + пара.
+5. Флеш — 5 карт одной масти.
+6. Стрит — 5 карт подряд разных мастей.
+7. Сет — 3 карты одного достоинства.
+8. Две пары.
+9. Пара.
+10. Старшая карта.
+
+Если комбинации одинаковые, сравнивается старшая карта.
+
+При активном The Magician для стрита, флеша, стрит-флеша и роял-флеша
+достаточно 4 карт вместо 5.
+Некоторые карты таро могут менять правила сравнения."""
 const SETTINGS_PATH := "user://settings.cfg"
 const EMPTY_FIELD_TEXTURE := preload("res://sprites/cards/m_0.png")
 
@@ -63,7 +91,7 @@ const TAROT_CHOICES := [
 ]
 const TAROT_DESCRIPTIONS := {
 	"tarot_fool": "The Fool: игрок с самой сильной покерной комбинацией проигрывает. Эффект применяется сразу, но итог меняется при подсчёте очков.",
-	"tarot_magician": "The Magician: эффект пока не придуман, карта не выпадает.",
+	"tarot_magician": "The Magician: стрит и флеш собираются из 4 карт вместо 5. Это также касается стрит-флеша и роял-флеша.",
 	"tarot_high_priestess": "The High Priestess: карты на поле сбрасываются, поле заново заполняется из колоды и сброса. Руки, общие карты и фигуры остаются на местах.",
 	"tarot_empress": "The Empress: начинается партия в крестики-нолики. Применивший играет за X и ходит первым, результат мини-игры решает исход всей игры.",
 	"tarot_emperor": "The Emperor: случайно выбирается победитель, игра сразу заканчивается.",
@@ -168,6 +196,7 @@ var castle_hp := {"white": 0, "black": 0}
 var hp_max := {"king": 2, "castle": 5}
 var castle_directions := {}
 var community_auras: Array[int] = []
+var active_tarots: Array[String] = []
 var current_player := ""
 var match_cannon_range := 2
 var tarot_pending: Dictionary = {}
@@ -243,15 +272,16 @@ var tarot_prob_sum_label: Label
 var tarot_prob_tab := "start"
 var tarot_prob_tab_buttons: Dictionary = {}
 var server_version := ""
-var clock_start_minutes := 15
-var clock_increment := 10
-var clock_control_enabled := true
+var clock_start_minutes := 3
+var clock_increment := 20
+var clock_control_enabled := false
 var clock_control_move := 40
 var clock_control_bonus := 400
 var show_timer_panel := false
 var show_tarot_prob_panel := false
 var show_version_history := false
 var show_leaderboard := false
+var show_combinations := false
 var leaderboard_loading := false
 var leaderboard_error := ""
 var leaderboard_players: Array = []
@@ -419,9 +449,14 @@ func _build_static_ui() -> void:
 	collect_button = _make_button(ui_layer, "ВЗЯТЬ КАРТУ", Vector2(28, 468), Vector2(154, 32))
 	collect_button.pressed.connect(_on_collect_pressed)
 
-	skip_button = _make_button(ui_layer, "ПРОПУСТИТЬ ХОД", Vector2(28, 506), Vector2(154, 32))
+	skip_button = _make_button(ui_layer, "ПРОПУСТИТЬ ХОД", Vector2(190, 506), Vector2(130, 32))
+	skip_button.add_theme_font_size_override("font_size", 9)
 	skip_button.pressed.connect(_on_skip_pressed)
 	skip_button.visible = false
+
+	var combinations_button := _make_button(ui_layer, "КОМБИНАЦИИ", Vector2(28, 506), Vector2(154, 32))
+	combinations_button.add_theme_font_size_override("font_size", 10)
+	combinations_button.pressed.connect(_open_combinations)
 
 	hide_pieces_button = _make_button(ui_layer, "СКРЫТЬ ФИГУРЫ", Vector2(28, 540), Vector2(154, 30))
 	hide_pieces_button.tooltip_text = "Нажмите и удерживайте, чтобы увидеть карты под фигурами"
@@ -658,6 +693,8 @@ func _update_front_controls() -> void:
 		and not show_create_panel
 		and not replay_browser_open
 		and not replay_mode
+		and not show_leaderboard
+		and not show_version_history
 	)
 	nickname_input.visible = lobby_visible
 	if lobby_visible:
@@ -967,11 +1004,11 @@ func _load_game_settings() -> void:
 		var probs := _normalize_prob_array(saved_probs)
 		var saved_refill_probs = config.get_value("game", "tarot_refill_probabilities", probs)
 		var refill_probs := _normalize_prob_array(saved_refill_probs)
-		var saved_start := int(config.get_value("game", "clock_start_minutes", 15))
+		var saved_start := int(config.get_value("game", "clock_start_minutes", 3))
 		saved_start = clamp(saved_start, 1, 60)
-		var saved_inc := int(config.get_value("game", "clock_increment", 10))
+		var saved_inc := int(config.get_value("game", "clock_increment", 20))
 		saved_inc = clamp(saved_inc, 0, 300)
-		var saved_control := bool(config.get_value("game", "clock_control_enabled", true))
+		var saved_control := bool(config.get_value("game", "clock_control_enabled", false))
 		var saved_control_move := int(config.get_value("game", "clock_control_move", 40))
 		saved_control_move = clamp(saved_control_move, 1, 100)
 		var saved_control_bonus := int(config.get_value("game", "clock_control_bonus", 400))
@@ -1006,9 +1043,9 @@ func _load_game_settings() -> void:
 	tarot_refill_probabilities = _normalize_prob_array(
 		game_settings.get("tarot_refill_probabilities", tarot_probabilities)
 	)
-	clock_start_minutes = int(game_settings.get("clock_start_minutes", 15))
-	clock_increment = int(game_settings.get("clock_increment", 10))
-	clock_control_enabled = bool(game_settings.get("clock_control_enabled", true))
+	clock_start_minutes = int(game_settings.get("clock_start_minutes", 3))
+	clock_increment = int(game_settings.get("clock_increment", 20))
+	clock_control_enabled = bool(game_settings.get("clock_control_enabled", false))
 	clock_control_move = int(game_settings.get("clock_control_move", 40))
 	clock_control_bonus = int(game_settings.get("clock_control_bonus", 400))
 
@@ -1345,6 +1382,23 @@ func _apply_server_state(state: Dictionary) -> void:
 		for slot in auras_payload:
 			community_auras.append(int(slot))
 
+	active_tarots.clear()
+	var active_payload = state.get("active_tarots", [])
+	if active_payload is Array:
+		for tarot_id in active_payload:
+			var value := String(tarot_id)
+			if not value.is_empty() and value not in active_tarots:
+				active_tarots.append(value)
+	if active_tarots.is_empty():
+		if bool(state.get("fool_active", false)):
+			active_tarots.append("tarot_fool")
+		if bool(state.get("magician_active", false)):
+			active_tarots.append("tarot_magician")
+		if bool(state.get("justice_active", false)):
+			active_tarots.append("tarot_justice")
+		if bool(state.get("hermit_active", false)):
+			active_tarots.append("tarot_hermit")
+
 	var hp_payload = state.get("hp", {})
 	king_hp = {
 		"white": _hp_value(hp_payload.get("white", 0) if hp_payload is Dictionary else 0, 0),
@@ -1441,6 +1495,7 @@ func _clear_game_view() -> void:
 	hp_max = {"king": 2, "castle": 5}
 	castle_directions = {}
 	community_auras.clear()
+	active_tarots.clear()
 	current_player = ""
 	match_cannon_range = 2
 	clock_remaining = {"white": 0.0, "black": 0.0}
@@ -1696,9 +1751,9 @@ func _on_create_match_pressed() -> void:
 	tarot_refill_probabilities = _normalize_prob_array(
 		game_settings.get("tarot_refill_probabilities", tarot_probabilities)
 	)
-	clock_start_minutes = int(game_settings.get("clock_start_minutes", 15))
-	clock_increment = int(game_settings.get("clock_increment", 10))
-	clock_control_enabled = bool(game_settings.get("clock_control_enabled", true))
+	clock_start_minutes = int(game_settings.get("clock_start_minutes", 3))
+	clock_increment = int(game_settings.get("clock_increment", 20))
+	clock_control_enabled = bool(game_settings.get("clock_control_enabled", false))
 	clock_control_move = int(game_settings.get("clock_control_move", 40))
 	clock_control_bonus = int(game_settings.get("clock_control_bonus", 400))
 	eliminate_count_choice = int(game_settings.get("eliminate_count", 8))
@@ -1955,6 +2010,9 @@ func _enter_lobby() -> void:
 	show_create_panel = false
 	show_timer_panel = false
 	show_tarot_prob_panel = false
+	show_version_history = false
+	show_leaderboard = false
+	show_combinations = false
 	_collapse_rules()
 	network_state = "idle"
 	search_role = ""
@@ -2519,16 +2577,30 @@ func _render_coordinates() -> void:
 		_label(board_layer, rank, Vector2(BOARD_RECT.position.x + board_px + 2, y), Vector2(16, 16), 9, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
 
 
+func _community_slot_size() -> float:
+	if community_slots == 6:
+		return 54.0
+	if community_slots >= 7:
+		return 48.0
+	return 60.0
+
+
+func _community_slot_gap() -> float:
+	if community_slots == 6:
+		return 4.0
+	if community_slots >= 7:
+		return 3.0
+	return 6.0
+
+
+func _active_tarot_x(slot_size: float, slot_gap: float) -> float:
+	return SLOT_X + slot_size + slot_gap
+
+
 func _render_slots() -> void:
 	_clear(slots_layer)
-	var slot_size := 60.0
-	var slot_gap := 6.0
-	if community_slots == 6:
-		slot_size = 54.0
-		slot_gap = 4.0
-	elif community_slots >= 7:
-		slot_size = 48.0
-		slot_gap = 3.0
+	var slot_size := _community_slot_size()
+	var slot_gap := _community_slot_gap()
 
 	for i in range(community_slots):
 		var slot_pos := Vector2(SLOT_X, SLOT_Y + i * (slot_size + slot_gap))
@@ -2597,6 +2669,42 @@ func _render_slots() -> void:
 		var button := _make_invisible_button(holder, Vector2(slot_size, slot_size))
 		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if is_target or is_tarot_target else Control.CURSOR_ARROW
 		button.pressed.connect(_on_slot_pressed.bind(i))
+
+	_render_active_tarot_slots(slot_size, slot_gap)
+
+
+func _render_active_tarot_slots(slot_size: float, slot_gap: float) -> void:
+	var active_x := _active_tarot_x(slot_size, slot_gap)
+	for i in range(active_tarots.size()):
+		var holder := Control.new()
+		holder.position = Vector2(active_x, SLOT_Y + i * (slot_size + slot_gap))
+		holder.size = Vector2(slot_size, slot_size)
+		holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		slots_layer.add_child(holder)
+
+		var frame := Panel.new()
+		frame.position = Vector2.ZERO
+		frame.size = Vector2(slot_size, slot_size)
+		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		frame.add_theme_stylebox_override(
+			"panel",
+			_style_box(
+				Color(0.14, 0.08, 0.24, 0.55),
+				Color(0.76, 0.55, 1.0, 0.85),
+				2,
+				7
+			)
+		)
+		holder.add_child(frame)
+
+		var texture_rect := TextureRect.new()
+		texture_rect.texture = _texture_for_card(active_tarots[i])
+		texture_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		texture_rect.stretch_mode = TextureRect.STRETCH_SCALE
+		texture_rect.position = Vector2(2, 2)
+		texture_rect.size = Vector2(slot_size - 4.0, slot_size - 4.0)
+		texture_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		holder.add_child(texture_rect)
 
 
 func _add_shield_icon(holder: Control, center: Vector2) -> void:
@@ -2706,17 +2814,29 @@ func _render_tarot_help_buttons() -> void:
 				continue
 			var shown := _display_cell(cell)
 			var cell_pos := BOARD_RECT.position + Vector2(shown.x * cell_px, shown.y * cell_px)
-			var button := _make_button(
-				help_layer,
-				"?",
+			_add_tarot_help_button(
 				cell_pos + Vector2(cell_px - 19.0, 2),
-				Vector2(17, 17)
+				String(card.get("id", ""))
 			)
-			button.add_theme_font_size_override("font_size", 11)
-			button.tooltip_text = "Описание карты таро"
-			button.add_theme_stylebox_override("normal", _style_box(Color(0.10, 0.05, 0.18, 0.98), Color(0.82, 0.64, 1.0, 0.98), 1, 8))
-			button.add_theme_stylebox_override("hover", _style_box(Color(0.20, 0.10, 0.32, 1.0), GOLD, 2, 8))
-			button.pressed.connect(_show_tarot_help.bind(String(card.get("id", ""))))
+
+	var slot_size := _community_slot_size()
+	var slot_gap := _community_slot_gap()
+	var active_x := _active_tarot_x(slot_size, slot_gap)
+	for i in range(active_tarots.size()):
+		var card_pos := Vector2(active_x, SLOT_Y + i * (slot_size + slot_gap))
+		_add_tarot_help_button(
+			card_pos + Vector2(slot_size - 19.0, 2),
+			active_tarots[i]
+		)
+
+
+func _add_tarot_help_button(position: Vector2, tarot_id: String) -> void:
+	var button := _make_button(help_layer, "?", position, Vector2(17, 17))
+	button.add_theme_font_size_override("font_size", 11)
+	button.tooltip_text = "Описание карты таро"
+	button.add_theme_stylebox_override("normal", _style_box(Color(0.10, 0.05, 0.18, 0.98), Color(0.82, 0.64, 1.0, 0.98), 1, 8))
+	button.add_theme_stylebox_override("hover", _style_box(Color(0.20, 0.10, 0.32, 1.0), GOLD, 2, 8))
+	button.pressed.connect(_show_tarot_help.bind(tarot_id))
 
 
 func _render_pieces() -> void:
@@ -2894,6 +3014,10 @@ func _render_overlay() -> void:
 		_draw_leaderboard()
 		return
 
+	if show_combinations:
+		_draw_combinations()
+		return
+
 	if replay_mode:
 		if replay_rules_visible:
 			_draw_replay_rules()
@@ -2978,6 +3102,7 @@ func _draw_exit_confirm_overlay() -> void:
 func _open_version_history() -> void:
 	show_version_history = true
 	show_leaderboard = false
+	show_combinations = false
 	_render()
 
 
@@ -3015,9 +3140,51 @@ func _draw_version_history() -> void:
 	back.pressed.connect(_close_version_history)
 
 
+func _open_combinations() -> void:
+	show_combinations = true
+	show_version_history = false
+	show_leaderboard = false
+	_render()
+
+
+func _close_combinations() -> void:
+	show_combinations = false
+	_render()
+
+
+func _draw_combinations() -> void:
+	var dim := ColorRect.new()
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.005, 0.012, 0.008, 0.86)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	overlay_layer.add_child(dim)
+
+	var panel := Panel.new()
+	panel.position = Vector2(232, 56)
+	panel.size = Vector2(560, 440)
+	panel.add_theme_stylebox_override("panel", _style_box(Color(0.025, 0.070, 0.048, 0.99), PANEL_BORDER, 2, 12))
+	overlay_layer.add_child(panel)
+
+	_label(panel, "КОМБИНАЦИИ", Vector2(0, 14), Vector2(560, 30), 22, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	var text := RichTextLabel.new()
+	text.position = Vector2(34, 56)
+	text.size = Vector2(492, 318)
+	text.bbcode_enabled = false
+	text.fit_content = false
+	text.scroll_active = true
+	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	text.add_theme_font_size_override("normal_font_size", 12)
+	text.add_theme_color_override("default_color", TEXT_MAIN)
+	text.text = COMBINATIONS_TEXT
+	panel.add_child(text)
+	var back := _make_button(panel, "НАЗАД", Vector2(190, 386), Vector2(180, 36))
+	back.pressed.connect(_close_combinations)
+
+
 func _open_leaderboard() -> void:
 	show_leaderboard = true
 	show_version_history = false
+	show_combinations = false
 	leaderboard_players = []
 	leaderboard_error = ""
 	leaderboard_mode = server_mode
@@ -3195,7 +3362,7 @@ func _draw_timer_panel() -> void:
 	_stepper_row(panel, 224, "Прибавка за контроль", "%d сек" % clock_control_bonus, _adjust_clock_control_bonus.bind(-1), _adjust_clock_control_bonus.bind(1))
 	var note := _label(
 		panel,
-		"По умолчанию: 15 минут + 10 секунд за ход, после 40-го хода дополнительно 400 секунд.",
+		"По умолчанию: 3 минуты + 20 секунд за ход, без контрольного хода.",
 		Vector2(30, 278),
 		Vector2(460, 50),
 		10,
@@ -3463,9 +3630,9 @@ func _probs_match(values: Array[int], expected: Array) -> bool:
 	return true
 
 
-func _set_rapid_clock() -> void:
-	clock_start_minutes = 15
-	clock_increment = 10
+func _set_preset_clock() -> void:
+	clock_start_minutes = 3
+	clock_increment = 20
 	clock_control_enabled = false
 	clock_control_move = 40
 	clock_control_bonus = 400
@@ -3493,7 +3660,7 @@ func _save_create_choices() -> void:
 
 
 func _apply_create_preset(mode: String) -> void:
-	if mode != "standard" and mode != "advanced":
+	if mode != "standard" and mode != "advanced" and mode != "fun":
 		return
 	damage_mode = "action"
 	tarot_enabled = true
@@ -3501,7 +3668,7 @@ func _apply_create_preset(mode: String) -> void:
 	eliminate_count_choice = 8
 	protect_count_choice = 8
 	cannon_range_choice = 2
-	_set_rapid_clock()
+	_set_preset_clock()
 	if mode == "standard":
 		board_size_choice = 5
 		community_slots_choice = 5
@@ -3510,14 +3677,23 @@ func _apply_create_preset(mode: String) -> void:
 		king_hp_choice = 2
 		tarot_probabilities = [30, 10, 3, 0, 0]
 		tarot_refill_probabilities = [30, 10, 3, 0, 0]
-	else:
+	elif mode == "advanced":
 		board_size_choice = 6
 		community_slots_choice = 6
 		refill_mode = "immediate"
 		refill_delay_choice = 3
-		king_hp_choice = 1
+		king_hp_choice = 2
 		tarot_probabilities = [70, 20, 6, 3, 1]
 		tarot_refill_probabilities = [70, 20, 6, 3, 1]
+	else:
+		board_size_choice = 5
+		community_slots_choice = 5
+		refill_mode = "immediate"
+		refill_delay_choice = 2
+		king_hp_choice = 2
+		castle_hp_choice = 2
+		tarot_probabilities = [30, 19, 16, 8, 1]
+		tarot_refill_probabilities = [30, 19, 16, 8, 1]
 	_save_create_choices()
 	_save_game_settings()
 	_render()
@@ -3527,17 +3703,17 @@ func _current_create_preset() -> String:
 	var common_ok := (
 		damage_mode == "action"
 		and tarot_enabled
-		and castle_hp_choice == -1
 		and eliminate_count_choice == 8
 		and protect_count_choice == 8
-		and clock_start_minutes == 15
-		and clock_increment == 10
+		and clock_start_minutes == 3
+		and clock_increment == 20
 		and not clock_control_enabled
 	)
 	if not common_ok:
 		return ""
 	if (
-		board_size_choice == 5
+		castle_hp_choice == -1
+		and board_size_choice == 5
 		and cannon_range_choice == 2
 		and refill_mode == "after_three"
 		and king_hp_choice == 2
@@ -3547,16 +3723,29 @@ func _current_create_preset() -> String:
 	):
 		return "standard"
 	if (
-		board_size_choice == 6
+		castle_hp_choice == -1
+		and board_size_choice == 6
 		and cannon_range_choice == 2
 		and refill_mode == "immediate"
 		and refill_delay_choice == 3
-		and king_hp_choice == 1
+		and king_hp_choice == 2
 		and community_slots_choice == 6
 		and _probs_match(tarot_probabilities, [70, 20, 6, 3, 1])
 		and _probs_match(tarot_refill_probabilities, [70, 20, 6, 3, 1])
 	):
 		return "advanced"
+	if (
+		castle_hp_choice == 2
+		and board_size_choice == 5
+		and cannon_range_choice == 2
+		and refill_mode == "immediate"
+		and refill_delay_choice == 2
+		and king_hp_choice == 2
+		and community_slots_choice == 5
+		and _probs_match(tarot_probabilities, [30, 19, 16, 8, 1])
+		and _probs_match(tarot_refill_probabilities, [30, 19, 16, 8, 1])
+	):
+		return "fun"
 	return ""
 
 
@@ -3567,6 +3756,7 @@ func _create_summary_text() -> String:
 	else:
 		refill += ", задержка %d" % refill_delay_choice
 	var king_hp := "∞" if king_hp_choice == -1 else str(king_hp_choice)
+	var castle_hp := "∞" if castle_hp_choice == -1 else str(castle_hp_choice)
 	var probs := "%d/%d/%d/%d/%d" % [
 		tarot_probabilities[0],
 		tarot_probabilities[1],
@@ -3577,12 +3767,13 @@ func _create_summary_text() -> String:
 	var timer := "%d+%d" % [clock_start_minutes, clock_increment]
 	if clock_control_enabled:
 		timer += " + контроль на %d-м" % clock_control_move
-	return "Поле %d×%d · пушка %d×%d · %s HP · %d общих · %s · таро %s · таймер %s" % [
+	return "Поле %d×%d · пушка %d×%d · фигура %s HP · пушка %s HP · стол %d · %s · таро %s · таймер %s" % [
 		board_size_choice,
 		board_size_choice,
 		cannon_range_choice,
 		cannon_range_choice,
 		king_hp,
+		castle_hp,
 		community_slots_choice,
 		refill,
 		probs,
@@ -3610,16 +3801,20 @@ func _draw_create_match_overlay() -> void:
 	var active_preset := _current_create_preset()
 	var selected_preset := active_preset if not active_preset.is_empty() else "manual"
 	var preset_buttons: Dictionary = {}
-	var standard_button := _make_button(panel, "СТАНДАРТ", Vector2(60, 52), Vector2(270, 32))
-	standard_button.add_theme_font_size_override("font_size", 12)
+	var standard_button := _make_button(panel, "СТАНДАРТ", Vector2(24, 52), Vector2(220, 32))
+	standard_button.add_theme_font_size_override("font_size", 11)
 	standard_button.pressed.connect(_apply_create_preset.bind("standard"))
 	preset_buttons["standard"] = standard_button
-	var advanced_button := _make_button(panel, "ПРОДВИНУТАЯ", Vector2(355, 52), Vector2(270, 32))
-	advanced_button.add_theme_font_size_override("font_size", 12)
+	var advanced_button := _make_button(panel, "ПРОДВИНУТАЯ", Vector2(254, 52), Vector2(220, 32))
+	advanced_button.add_theme_font_size_override("font_size", 11)
 	advanced_button.pressed.connect(_apply_create_preset.bind("advanced"))
 	preset_buttons["advanced"] = advanced_button
-	var manual_button := _make_button(panel, "НАСТРОИТЬ ВРУЧНУЮ", Vector2(650, 52), Vector2(270, 32))
-	manual_button.add_theme_font_size_override("font_size", 11)
+	var fun_button := _make_button(panel, "БЕЗУДЕРЖНОЕ ВЕСЕЛЬЕ", Vector2(484, 52), Vector2(220, 32))
+	fun_button.add_theme_font_size_override("font_size", 9)
+	fun_button.pressed.connect(_apply_create_preset.bind("fun"))
+	preset_buttons["fun"] = fun_button
+	var manual_button := _make_button(panel, "НАСТРОИТЬ ВРУЧНУЮ", Vector2(714, 52), Vector2(220, 32))
+	manual_button.add_theme_font_size_override("font_size", 9)
 	manual_button.pressed.connect(_toggle_manual_settings)
 	preset_buttons["manual"] = manual_button
 	_style_choice_buttons(preset_buttons, selected_preset)
@@ -3770,7 +3965,7 @@ func _draw_create_match_overlay() -> void:
 	_style_choice_buttons(protect_count_buttons, protect_count_choice)
 	_label(settings_root, "Сумма ликвидаций и защит влияет на достаточность основной колоды.", Vector2(500, 340), Vector2(456, 16), 9, TEXT_DIM)
 
-	_label(settings_root, "ОБЩИЕ ЯЧЕЙКИ", Vector2(500, 358), Vector2(200, 16), 10, TEXT_MAIN)
+	_label(settings_root, "РАЗМЕР СТОЛА", Vector2(500, 358), Vector2(200, 16), 10, TEXT_MAIN)
 	community_slots_buttons = {}
 	for value in [5, 6, 7]:
 		var idx := community_slots_buttons.size()
@@ -4226,11 +4421,18 @@ func _draw_replay_rules() -> void:
 	panel.add_theme_stylebox_override("panel", _style_box(Color(0.025, 0.070, 0.048, 0.99), PANEL_BORDER, 2, 12))
 	overlay_layer.add_child(panel)
 	_label(panel, "ПРАВИЛА ЭТОЙ ПАРТИИ", Vector2(0, 12), Vector2(664, 30), 22, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
-	var rules := _label(panel, replay_rules_text, Vector2(24, 50), Vector2(616, 330), 11, TEXT_MAIN)
+	var rules := RichTextLabel.new()
+	rules.position = Vector2(24, 50)
+	rules.size = Vector2(616, 340)
+	rules.bbcode_enabled = false
+	rules.fit_content = false
+	rules.scroll_active = true
 	rules.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	rules.vertical_alignment = VERTICAL_ALIGNMENT_TOP
-	rules.clip_text = true
-	var button := _make_button(panel, "ПЕРЕЙТИ К ПАРТИИ", Vector2(212, 410), Vector2(240, 40))
+	rules.add_theme_font_size_override("normal_font_size", 11)
+	rules.add_theme_color_override("default_color", TEXT_MAIN)
+	rules.text = replay_rules_text
+	panel.add_child(rules)
+	var button := _make_button(panel, "ПЕРЕЙТИ К ПАРТИИ", Vector2(212, 404), Vector2(240, 40))
 	button.add_theme_font_size_override("font_size", 14)
 	button.pressed.connect(_dismiss_replay_rules)
 
