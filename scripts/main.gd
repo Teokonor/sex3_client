@@ -7,9 +7,17 @@ const LOCAL_SERVER_URL := "ws://127.0.0.1:3322/ws"
 const GLOBAL_SERVER_URL := "ws://176.53.245.145:3322/ws"
 # Формат: 0.x.y. Второе число меняется при изменениях сервера,
 # третье — при изменениях только клиента.
-const CLIENT_VERSION := "0.2.0"
+const CLIENT_VERSION := "0.3.0"
 
-const VERSION_HISTORY_TEXT := """0.2.0
+const VERSION_HISTORY_TEXT := """0.3.0
+• Таро по клеткам.
+• Звук завершения хода соперника.
+• Анимация перемещения фигуры.
+• Таймер 3+10.
+• Никнеймы и Эло в итогах.
+• Комбинации с картинками.
+
+0.2.0
 • Размер стола вместо общих ячеек.
 • Активные карты таро на столе.
 • Эффект The Magician: стрит и флеш из 4 карт.
@@ -24,26 +32,18 @@ const VERSION_HISTORY_TEXT := """0.2.0
 0.0.0
 • Базовый релиз: таро, Эло, повторы, таймер, настройки партии."""
 
-const COMBINATIONS_TEXT := """ПОКЕРНЫЕ КОМБИНАЦИИ
-
-В конце партии сравниваются 5 лучших карт из 2 карт руки и общих карт стола.
-
-1. Роял-флеш — 10, J, Q, K, A одной масти.
-2. Стрит-флеш — 5 карт подряд одной масти.
-3. Каре — 4 карты одного достоинства.
-4. Фулл-хаус — тройка + пара.
-5. Флеш — 5 карт одной масти.
-6. Стрит — 5 карт подряд разных мастей.
-7. Сет — 3 карты одного достоинства.
-8. Две пары.
-9. Пара.
-10. Старшая карта.
-
-Если комбинации одинаковые, сравнивается старшая карта.
-
-При активном The Magician для стрита, флеша, стрит-флеша и роял-флеша
-достаточно 4 карт вместо 5.
-Некоторые карты таро могут менять правила сравнения."""
+const COMBINATION_EXAMPLES := [
+	{"name": "Роял-флеш", "cards": ["spades_10", "spades_jack", "spades_queen", "spades_king", "spades_ace"]},
+	{"name": "Стрит-флеш", "cards": ["hearts_9", "hearts_10", "hearts_jack", "hearts_queen", "hearts_king"]},
+	{"name": "Каре", "cards": ["clubs_8", "diamonds_8", "hearts_8", "spades_8", "clubs_ace"]},
+	{"name": "Фулл-хаус", "cards": ["clubs_8", "diamonds_8", "hearts_8", "clubs_7", "diamonds_7"]},
+	{"name": "Флеш", "cards": ["hearts_ace", "hearts_king", "hearts_queen", "hearts_9", "hearts_4"]},
+	{"name": "Стрит", "cards": ["clubs_5", "diamonds_6", "hearts_7", "spades_8", "clubs_9"]},
+	{"name": "Сет", "cards": ["clubs_8", "diamonds_8", "hearts_8", "clubs_ace", "diamonds_king"]},
+	{"name": "Две пары", "cards": ["clubs_8", "diamonds_8", "hearts_7", "spades_7", "clubs_ace"]},
+	{"name": "Пара", "cards": ["clubs_8", "diamonds_8", "hearts_ace", "spades_king", "clubs_queen"]},
+	{"name": "Старшая карта", "cards": ["hearts_ace", "spades_king", "clubs_queen", "diamonds_9", "hearts_4"]},
+]
 const SETTINGS_PATH := "user://settings.cfg"
 const EMPTY_FIELD_TEXTURE := preload("res://sprites/cards/m_0.png")
 
@@ -266,6 +266,11 @@ var tarot_enabled := true
 var tarot_buttons: Dictionary = {}
 var tarot_probabilities: Array[int] = [30, 10, 3, 0, 0]
 var tarot_refill_probabilities: Array[int] = [30, 10, 3, 0, 0]
+var tarot_spawn_mode := "count"
+var tarot_cell_probability := 30
+var tarot_spawn_mode_buttons: Dictionary = {}
+var tarot_cell_prob_slider: HSlider
+var tarot_cell_prob_label: Label
 var tarot_prob_sliders: Array = []
 var tarot_prob_labels: Array = []
 var tarot_prob_sum_label: Label
@@ -273,7 +278,7 @@ var tarot_prob_tab := "start"
 var tarot_prob_tab_buttons: Dictionary = {}
 var server_version := ""
 var clock_start_minutes := 3
-var clock_increment := 20
+var clock_increment := 10
 var clock_control_enabled := false
 var clock_control_move := 40
 var clock_control_bonus := 400
@@ -305,6 +310,8 @@ var my_nickname := ""
 var opponent_nickname := ""
 var my_rating := 1200
 var opponent_rating := 1200
+var my_rating_change := 0
+var opponent_rating_change := 0
 var nickname_error := ""
 var nickname_input: LineEdit
 var auth_username_input: LineEdit
@@ -324,11 +331,17 @@ var board_layer: Control
 var slots_layer: Control
 var hands_layer: Control
 var pieces_layer: Control
+var animation_layer: Control
 var walls_layer: Control
 var help_layer: Control
 var ui_layer: Control
 var rules_layer: Control
 var overlay_layer: Control
+
+var pending_move_animations: Array = []
+var move_animations: Array = []
+var animated_piece_ids: Dictionary = {}
+var turn_sound_player: AudioStreamPlayer
 
 var turn_label: Label
 var table_label: Label
@@ -384,9 +397,126 @@ func _center_window() -> void:
 	))
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	_poll_network()
 	_poll_replay_socket()
+	_update_move_animations(delta)
+
+
+func _ensure_turn_sound() -> void:
+	if turn_sound_player != null:
+		return
+	turn_sound_player = AudioStreamPlayer.new()
+	turn_sound_player.stream = _make_turn_sound()
+	turn_sound_player.volume_db = -10.0
+	add_child(turn_sound_player)
+
+
+func _make_turn_sound() -> AudioStreamWAV:
+	var rate := 22050
+	var duration := 0.13
+	var count := int(rate * duration)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	for i in range(count):
+		var t := float(i) / float(rate)
+		var envelope := exp(-t * 38.0)
+		var tone := sin(TAU * 150.0 * t) * 0.70 + sin(TAU * 300.0 * t) * 0.20
+		var noise := (randf() * 2.0 - 1.0) * 0.12 * exp(-t * 90.0)
+		var sample := int(clamp((tone + noise) * envelope, -1.0, 1.0) * 32767.0)
+		data.encode_s16(i * 2, sample)
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = rate
+	stream.stereo = false
+	stream.data = data
+	return stream
+
+
+func _play_turn_sound() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	_ensure_turn_sound()
+	if turn_sound_player != null:
+		turn_sound_player.play()
+
+
+func _start_pending_move_animations() -> void:
+	if pending_move_animations.is_empty():
+		return
+	var entries := pending_move_animations
+	pending_move_animations = []
+	_cancel_move_animations()
+	for entry in entries:
+		var piece_id := String(entry.get("piece_id", ""))
+		if piece_id.is_empty() or not pieces.has(piece_id):
+			continue
+		var from_cell: Vector2i = entry["from"]
+		var to_cell: Vector2i = entry["to"]
+		var is_cannon := piece_id.ends_with("_castle")
+		var piece_size := Vector2(38, 38) if is_cannon else Vector2(30, 47)
+		var from_position := _board_cell_center(from_cell) - piece_size * 0.5 + Vector2(0, -2)
+		var to_position := _board_cell_center(to_cell) - piece_size * 0.5 + Vector2(0, -2)
+
+		var sprite := TextureRect.new()
+		sprite.texture = PIECE_TEXTURES.get(piece_id)
+		sprite.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		sprite.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		sprite.material = piece_material
+		sprite.position = from_position
+		sprite.size = piece_size
+		sprite.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		if is_cannon and match_cannon_range == 2:
+			var direction_key := String(castle_directions.get(piece_id, "ne"))
+			var direction := _display_direction_vector(direction_key)
+			sprite.pivot_offset = piece_size * 0.5
+			sprite.rotation = atan2(direction.y, direction.x) + PI / 4.0
+		animation_layer.add_child(sprite)
+		animated_piece_ids[piece_id] = true
+		move_animations.append({
+			"piece_id": piece_id,
+			"sprite": sprite,
+			"from": from_position,
+			"to": to_position,
+			"elapsed": 0.0,
+			"duration": 0.16,
+		})
+
+
+func _update_move_animations(delta: float) -> void:
+	if move_animations.is_empty():
+		return
+	var finished: Array = []
+	for animation in move_animations:
+		animation["elapsed"] = float(animation["elapsed"]) + delta
+		var duration := maxf(0.01, float(animation["duration"]))
+		var progress := clampf(float(animation["elapsed"]) / duration, 0.0, 1.0)
+		var eased := 1.0 - pow(1.0 - progress, 2.0)
+		var sprite = animation["sprite"]
+		if is_instance_valid(sprite):
+			var from_pos: Vector2 = animation["from"]
+			var to_pos: Vector2 = animation["to"]
+			sprite.position = from_pos.lerp(to_pos, eased)
+		if progress >= 1.0:
+			finished.append(animation)
+	for animation in finished:
+		var sprite = animation["sprite"]
+		if is_instance_valid(sprite):
+			sprite.queue_free()
+		var piece_id := String(animation["piece_id"])
+		animated_piece_ids.erase(piece_id)
+		move_animations.erase(animation)
+	if not finished.is_empty():
+		_render_pieces()
+
+
+func _cancel_move_animations() -> void:
+	for animation in move_animations:
+		var sprite = animation.get("sprite")
+		if is_instance_valid(sprite):
+			sprite.queue_free()
+	move_animations.clear()
+	animated_piece_ids.clear()
 
 
 func _input(event: InputEvent) -> void:
@@ -422,6 +552,7 @@ func _build_static_ui() -> void:
 	slots_layer = _make_full_layer("SlotsLayer")
 	hands_layer = _make_full_layer("HandsLayer")
 	pieces_layer = _make_full_layer("PiecesLayer")
+	animation_layer = _make_full_layer("AnimationLayer")
 	walls_layer = _make_full_layer("WallsLayer")
 	help_layer = _make_full_layer("HelpLayer")
 	ui_layer = _make_full_layer("UILayer")
@@ -1004,9 +1135,14 @@ func _load_game_settings() -> void:
 		var probs := _normalize_prob_array(saved_probs)
 		var saved_refill_probs = config.get_value("game", "tarot_refill_probabilities", probs)
 		var refill_probs := _normalize_prob_array(saved_refill_probs)
+		var saved_spawn_mode := String(config.get_value("game", "tarot_spawn_mode", "count"))
+		if saved_spawn_mode not in ["count", "per_cell"]:
+			saved_spawn_mode = "count"
+		var saved_cell_prob := int(config.get_value("game", "tarot_cell_probability", 30))
+		saved_cell_prob = clamp(saved_cell_prob, 0, 100)
 		var saved_start := int(config.get_value("game", "clock_start_minutes", 3))
 		saved_start = clamp(saved_start, 1, 60)
-		var saved_inc := int(config.get_value("game", "clock_increment", 20))
+		var saved_inc := int(config.get_value("game", "clock_increment", 10))
 		saved_inc = clamp(saved_inc, 0, 300)
 		var saved_control := bool(config.get_value("game", "clock_control_enabled", false))
 		var saved_control_move := int(config.get_value("game", "clock_control_move", 40))
@@ -1023,6 +1159,8 @@ func _load_game_settings() -> void:
 		game_settings["protect_count"] = saved_protect
 		game_settings["tarot_probabilities"] = probs
 		game_settings["tarot_refill_probabilities"] = refill_probs
+		game_settings["tarot_spawn_mode"] = saved_spawn_mode
+		game_settings["tarot_cell_probability"] = saved_cell_prob
 		game_settings["clock_start_minutes"] = saved_start
 		game_settings["clock_increment"] = saved_inc
 		game_settings["clock_control_enabled"] = saved_control
@@ -1043,8 +1181,16 @@ func _load_game_settings() -> void:
 	tarot_refill_probabilities = _normalize_prob_array(
 		game_settings.get("tarot_refill_probabilities", tarot_probabilities)
 	)
+	tarot_spawn_mode = String(game_settings.get("tarot_spawn_mode", "count"))
+	if tarot_spawn_mode not in ["count", "per_cell"]:
+		tarot_spawn_mode = "count"
+	tarot_cell_probability = clampi(
+		int(game_settings.get("tarot_cell_probability", 30)),
+		0,
+		100
+	)
 	clock_start_minutes = int(game_settings.get("clock_start_minutes", 3))
-	clock_increment = int(game_settings.get("clock_increment", 20))
+	clock_increment = int(game_settings.get("clock_increment", 10))
 	clock_control_enabled = bool(game_settings.get("clock_control_enabled", false))
 	clock_control_move = int(game_settings.get("clock_control_move", 40))
 	clock_control_bonus = int(game_settings.get("clock_control_bonus", 400))
@@ -1080,6 +1226,8 @@ func _save_game_settings() -> void:
 	config.set_value("game", "protect_count", int(game_settings.get("protect_count", 8)))
 	config.set_value("game", "tarot_probabilities", tarot_probabilities)
 	config.set_value("game", "tarot_refill_probabilities", tarot_refill_probabilities)
+	config.set_value("game", "tarot_spawn_mode", tarot_spawn_mode)
+	config.set_value("game", "tarot_cell_probability", tarot_cell_probability)
 	config.set_value("game", "clock_start_minutes", clock_start_minutes)
 	config.set_value("game", "clock_increment", clock_increment)
 	config.set_value("game", "clock_control_enabled", clock_control_enabled)
@@ -1307,12 +1455,21 @@ func _handle_server_text(text: String) -> void:
 
 
 func _apply_server_state(state: Dictionary) -> void:
+	var previous_player := current_player
+	var previous_pieces: Dictionary = pieces.duplicate(true)
 	my_side = String(state.get("you", ""))
 	opponent_side = String(state.get("opponent", _other_player(my_side)))
 	my_nickname = String(state.get("nickname", my_side))
 	opponent_nickname = String(state.get("opponent_nickname", opponent_side))
 	my_rating = int(state.get("rating", 1200))
 	opponent_rating = int(state.get("opponent_rating", 1200))
+	var rating_changes = state.get("rating_changes", {})
+	if rating_changes is Dictionary:
+		my_rating_change = int(rating_changes.get(my_side, 0))
+		opponent_rating_change = int(rating_changes.get(opponent_side, 0))
+	else:
+		my_rating_change = 0
+		opponent_rating_change = 0
 	if not replay_mode:
 		auth_rating = my_rating
 	var settings_payload = state.get("settings", {})
@@ -1447,6 +1604,39 @@ func _apply_server_state(state: Dictionary) -> void:
 		confirm_exit = false
 	var result_value = state.get("result")
 	result = result_value if result_value is Dictionary else {}
+
+	pending_move_animations = []
+	if (
+		not replay_mode
+		and network_state == "playing"
+		and not game_over
+		and not previous_pieces.is_empty()
+	):
+		var moved: Array = []
+		for piece_id in pieces.keys():
+			if previous_pieces.has(piece_id):
+				var old_cell: Vector2i = previous_pieces[piece_id]
+				var new_cell: Vector2i = pieces[piece_id]
+				if old_cell != new_cell:
+					moved.append({
+						"piece_id": String(piece_id),
+						"from": old_cell,
+						"to": new_cell,
+					})
+		if moved.size() == 1:
+			pending_move_animations = moved
+			animated_piece_ids[String(moved[0]["piece_id"])] = true
+
+	if (
+		not replay_mode
+		and my_side != ""
+		and previous_player != ""
+		and previous_player != my_side
+		and current_player == my_side
+		and not game_over
+	):
+		_play_turn_sound()
+
 	selected_piece_id = ""
 	special_mode = ""
 
@@ -1478,11 +1668,15 @@ func _texture_for_card(card_id: String) -> Texture2D:
 
 
 func _clear_game_view() -> void:
+	_cancel_move_animations()
+	pending_move_animations.clear()
 	board_size = 5
 	my_nickname = ""
 	opponent_nickname = ""
 	my_rating = 1200
 	opponent_rating = 1200
+	my_rating_change = 0
+	opponent_rating_change = 0
 	board = []
 	for _i in range(board_size * board_size):
 		board.append(null)
@@ -1751,8 +1945,16 @@ func _on_create_match_pressed() -> void:
 	tarot_refill_probabilities = _normalize_prob_array(
 		game_settings.get("tarot_refill_probabilities", tarot_probabilities)
 	)
+	tarot_spawn_mode = String(game_settings.get("tarot_spawn_mode", "count"))
+	if tarot_spawn_mode not in ["count", "per_cell"]:
+		tarot_spawn_mode = "count"
+	tarot_cell_probability = clampi(
+		int(game_settings.get("tarot_cell_probability", 30)),
+		0,
+		100
+	)
 	clock_start_minutes = int(game_settings.get("clock_start_minutes", 3))
-	clock_increment = int(game_settings.get("clock_increment", 20))
+	clock_increment = int(game_settings.get("clock_increment", 10))
 	clock_control_enabled = bool(game_settings.get("clock_control_enabled", false))
 	clock_control_move = int(game_settings.get("clock_control_move", 40))
 	clock_control_bonus = int(game_settings.get("clock_control_bonus", 400))
@@ -1946,6 +2148,8 @@ func _confirm_create_match() -> void:
 	game_settings["tarot_enabled"] = tarot_enabled
 	game_settings["tarot_probabilities"] = tarot_probabilities
 	game_settings["tarot_refill_probabilities"] = tarot_refill_probabilities
+	game_settings["tarot_spawn_mode"] = tarot_spawn_mode
+	game_settings["tarot_cell_probability"] = tarot_cell_probability
 	game_settings["clock_start_minutes"] = clock_start_minutes
 	game_settings["clock_increment"] = clock_increment
 	game_settings["clock_control_enabled"] = clock_control_enabled
@@ -1968,6 +2172,8 @@ func _confirm_create_match() -> void:
 			"tarot_enabled": tarot_enabled,
 			"tarot_probabilities": tarot_probabilities,
 			"tarot_refill_probabilities": tarot_refill_probabilities,
+			"tarot_spawn_mode": tarot_spawn_mode,
+			"tarot_cell_probability": tarot_cell_probability,
 			"clock_start": clock_start_minutes * 60,
 			"clock_increment": clock_increment,
 			"clock_control_enabled": clock_control_enabled,
@@ -2371,6 +2577,7 @@ func _render() -> void:
 	_render_overlay()
 	_update_status()
 	_update_front_controls()
+	_start_pending_move_animations()
 
 
 func _empress_active() -> bool:
@@ -2845,6 +3052,8 @@ func _render_pieces() -> void:
 		return
 
 	for piece_id in pieces.keys():
+		if animated_piece_ids.has(String(piece_id)):
+			continue
 		var is_cannon := String(piece_id).ends_with("_castle")
 		var cell: Vector2i = pieces[piece_id]
 		var cell_px := _board_cell_size()
@@ -3160,24 +3369,47 @@ func _draw_combinations() -> void:
 	overlay_layer.add_child(dim)
 
 	var panel := Panel.new()
-	panel.position = Vector2(232, 56)
-	panel.size = Vector2(560, 440)
+	panel.position = Vector2(182, 48)
+	panel.size = Vector2(660, 480)
 	panel.add_theme_stylebox_override("panel", _style_box(Color(0.025, 0.070, 0.048, 0.99), PANEL_BORDER, 2, 12))
 	overlay_layer.add_child(panel)
 
-	_label(panel, "КОМБИНАЦИИ", Vector2(0, 14), Vector2(560, 30), 22, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
-	var text := RichTextLabel.new()
-	text.position = Vector2(34, 56)
-	text.size = Vector2(492, 318)
-	text.bbcode_enabled = false
-	text.fit_content = false
-	text.scroll_active = true
-	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	text.add_theme_font_size_override("normal_font_size", 12)
-	text.add_theme_color_override("default_color", TEXT_MAIN)
-	text.text = COMBINATIONS_TEXT
-	panel.add_child(text)
-	var back := _make_button(panel, "НАЗАД", Vector2(190, 386), Vector2(180, 36))
+	_label(panel, "КОМБИНАЦИИ", Vector2(0, 10), Vector2(660, 30), 22, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	var scroll := ScrollContainer.new()
+	scroll.position = Vector2(24, 50)
+	scroll.size = Vector2(612, 340)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	panel.add_child(scroll)
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", 4)
+	scroll.add_child(list)
+	for entry in COMBINATION_EXAMPLES:
+		var row := HBoxContainer.new()
+		row.custom_minimum_size = Vector2(0, 48)
+		row.add_theme_constant_override("separation", 6)
+		list.add_child(row)
+		var name_label := _label(row, String(entry["name"]), Vector2.ZERO, Vector2(150, 44), 12, TEXT_MAIN)
+		name_label.custom_minimum_size = Vector2(150, 0)
+		name_label.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		for card_id in entry["cards"]:
+			var card := TextureRect.new()
+			card.texture = _texture_for_card(String(card_id))
+			card.custom_minimum_size = Vector2(32, 44)
+			card.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			card.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			row.add_child(card)
+	_label(
+		panel,
+		"The Magician: для стрита, флеша, стрит-флеша и роял-флеша достаточно 4 карт.",
+		Vector2(30, 394),
+		Vector2(600, 18),
+		9,
+		TEXT_DIM,
+		HORIZONTAL_ALIGNMENT_CENTER
+	)
+	var back := _make_button(panel, "НАЗАД", Vector2(240, 420), Vector2(180, 36))
 	back.pressed.connect(_close_combinations)
 
 
@@ -3362,7 +3594,7 @@ func _draw_timer_panel() -> void:
 	_stepper_row(panel, 224, "Прибавка за контроль", "%d сек" % clock_control_bonus, _adjust_clock_control_bonus.bind(-1), _adjust_clock_control_bonus.bind(1))
 	var note := _label(
 		panel,
-		"По умолчанию: 3 минуты + 20 секунд за ход, без контрольного хода.",
+		"По умолчанию: 3 минуты + 10 секунд за ход, без контрольного хода.",
 		Vector2(30, 278),
 		Vector2(460, 50),
 		10,
@@ -3405,6 +3637,23 @@ func _copy_start_tarot_probabilities() -> void:
 	_render()
 
 
+func _select_tarot_spawn_mode(mode: String) -> void:
+	if mode != "count" and mode != "per_cell":
+		return
+	tarot_spawn_mode = mode
+	game_settings["tarot_spawn_mode"] = mode
+	_save_game_settings()
+	_render()
+
+
+func _on_tarot_cell_probability_changed(value: float) -> void:
+	tarot_cell_probability = clampi(int(value), 0, 100)
+	game_settings["tarot_cell_probability"] = tarot_cell_probability
+	if tarot_cell_prob_label != null:
+		tarot_cell_prob_label.text = "%d%%" % tarot_cell_probability
+	_save_game_settings()
+
+
 func _draw_tarot_probability_panel() -> void:
 	var dim := ColorRect.new()
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -3413,18 +3662,55 @@ func _draw_tarot_probability_panel() -> void:
 	overlay_layer.add_child(dim)
 
 	var panel := Panel.new()
-	panel.position = Vector2(232, 50)
-	panel.size = Vector2(560, 470)
+	panel.position = Vector2(232, 60)
+	panel.size = Vector2(560, 450)
 	panel.add_theme_stylebox_override("panel", _style_box(Color(0.025, 0.070, 0.048, 0.99), PANEL_BORDER, 2, 12))
 	overlay_layer.add_child(panel)
 
-	_label(panel, "ВЕРОЯТНОСТИ ТАРО", Vector2(0, 10), Vector2(560, 28), 21, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, "ВЕРОЯТНОСТИ ТАРО", Vector2(0, 8), Vector2(560, 28), 21, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	tarot_spawn_mode_buttons = {}
+	var count_button := _make_button(panel, "ПО КОЛИЧЕСТВУ", Vector2(80, 38), Vector2(190, 26))
+	count_button.add_theme_font_size_override("font_size", 9)
+	count_button.pressed.connect(_select_tarot_spawn_mode.bind("count"))
+	tarot_spawn_mode_buttons["count"] = count_button
+	var cell_button := _make_button(panel, "ПО КЛЕТКАМ", Vector2(290, 38), Vector2(190, 26))
+	cell_button.add_theme_font_size_override("font_size", 9)
+	cell_button.pressed.connect(_select_tarot_spawn_mode.bind("per_cell"))
+	tarot_spawn_mode_buttons["per_cell"] = cell_button
+	_style_choice_buttons(tarot_spawn_mode_buttons, tarot_spawn_mode)
+
+	tarot_prob_sliders = []
+	tarot_prob_labels = []
+	tarot_prob_sum_label = null
+	tarot_cell_prob_slider = null
+	tarot_cell_prob_label = null
+
+	if tarot_spawn_mode == "per_cell":
+		_label(panel, "Каждая пустая клетка независимо становится таро с заданным шансом.", Vector2(30, 72), Vector2(500, 18), 10, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+		_label(panel, "Вероятность таро на клетку", Vector2(40, 118), Vector2(220, 26), 11, TEXT_MAIN)
+		tarot_cell_prob_slider = HSlider.new()
+		tarot_cell_prob_slider.position = Vector2(270, 121)
+		tarot_cell_prob_slider.size = Vector2(180, 24)
+		tarot_cell_prob_slider.min_value = 0
+		tarot_cell_prob_slider.max_value = 100
+		tarot_cell_prob_slider.step = 1
+		tarot_cell_prob_slider.value = tarot_cell_probability
+		tarot_cell_prob_slider.mouse_filter = Control.MOUSE_FILTER_STOP
+		tarot_cell_prob_slider.value_changed.connect(_on_tarot_cell_probability_changed)
+		panel.add_child(tarot_cell_prob_slider)
+		tarot_cell_prob_label = _label(panel, "%d%%" % tarot_cell_probability, Vector2(460, 118), Vector2(60, 26), 12, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+		_label(panel, "Лимита на количество таро нет: таро может занять всё поле.", Vector2(40, 166), Vector2(480, 18), 10, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+		_label(panel, "Настройка применяется при старте и при обновлении клеток.", Vector2(40, 190), Vector2(480, 18), 10, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+		var cell_back := _make_button(panel, "НАЗАД", Vector2(190, 392), Vector2(180, 36))
+		cell_back.pressed.connect(_close_tarot_prob_panel)
+		return
+
 	tarot_prob_tab_buttons = {}
-	var start_tab := _make_button(panel, "СТАРТ", Vector2(140, 42), Vector2(130, 28))
+	var start_tab := _make_button(panel, "СТАРТ", Vector2(140, 68), Vector2(130, 26))
 	start_tab.add_theme_font_size_override("font_size", 10)
 	start_tab.pressed.connect(_select_tarot_prob_tab.bind("start"))
 	tarot_prob_tab_buttons["start"] = start_tab
-	var refill_tab := _make_button(panel, "ПРИ ОБНОВЛЕНИИ", Vector2(290, 42), Vector2(130, 28))
+	var refill_tab := _make_button(panel, "ПРИ ОБНОВЛЕНИИ", Vector2(290, 68), Vector2(130, 26))
 	refill_tab.add_theme_font_size_override("font_size", 10)
 	refill_tab.pressed.connect(_select_tarot_prob_tab.bind("refill"))
 	tarot_prob_tab_buttons["refill"] = refill_tab
@@ -3433,13 +3719,11 @@ func _draw_tarot_probability_panel() -> void:
 	var subtitle := "Шанс выпадения 1–5 карт на старте. Остаток — шанс, что таро не выпадет."
 	if tarot_prob_tab == "refill":
 		subtitle = "Шанс выпадения 1–5 карт при обновлении после 3 общих карт."
-	_label(panel, subtitle, Vector2(30, 76), Vector2(500, 18), 10, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(panel, subtitle, Vector2(30, 98), Vector2(500, 18), 10, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
 
 	var values := _tarot_prob_values()
-	tarot_prob_sliders = []
-	tarot_prob_labels = []
 	for i in range(5):
-		var y := 100 + i * 48
+		var y := 122 + i * 42
 		_label(panel, "%d карт(ы)" % (i + 1), Vector2(28, y), Vector2(100, 26), 11, TEXT_MAIN)
 		var slider := HSlider.new()
 		slider.position = Vector2(140, y + 2)
@@ -3455,15 +3739,15 @@ func _draw_tarot_probability_panel() -> void:
 		var value_label := _label(panel, "%d%%" % values[i], Vector2(452, y), Vector2(70, 26), 12, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
 		value_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		tarot_prob_labels.append(value_label)
-	var sum_label := _label(panel, "", Vector2(30, 344), Vector2(500, 20), 11, TEXT_MAIN, HORIZONTAL_ALIGNMENT_CENTER)
+	var sum_label := _label(panel, "", Vector2(30, 338), Vector2(500, 20), 11, TEXT_MAIN, HORIZONTAL_ALIGNMENT_CENTER)
 	tarot_prob_sum_label = sum_label
 	_refresh_tarot_probability_labels(sum_label)
 	if tarot_prob_tab == "refill":
-		var copy_button := _make_button(panel, "КАК НА СТАРТЕ", Vector2(190, 372), Vector2(180, 30))
+		var copy_button := _make_button(panel, "КАК НА СТАРТЕ", Vector2(190, 362), Vector2(180, 28))
 		copy_button.add_theme_font_size_override("font_size", 10)
 		copy_button.pressed.connect(_copy_start_tarot_probabilities)
-	var back_y := 412.0 if tarot_prob_tab == "refill" else 388.0
-	var back := _make_button(panel, "НАЗАД", Vector2(190, back_y), Vector2(180, 38))
+	var back_y := 398.0 if tarot_prob_tab == "refill" else 374.0
+	var back := _make_button(panel, "НАЗАД", Vector2(190, back_y), Vector2(180, 36))
 	back.pressed.connect(_close_tarot_prob_panel)
 
 
@@ -3632,7 +3916,7 @@ func _probs_match(values: Array[int], expected: Array) -> bool:
 
 func _set_preset_clock() -> void:
 	clock_start_minutes = 3
-	clock_increment = 20
+	clock_increment = 10
 	clock_control_enabled = false
 	clock_control_move = 40
 	clock_control_bonus = 400
@@ -3648,6 +3932,8 @@ func _save_create_choices() -> void:
 	game_settings["tarot_enabled"] = tarot_enabled
 	game_settings["tarot_probabilities"] = tarot_probabilities
 	game_settings["tarot_refill_probabilities"] = tarot_refill_probabilities
+	game_settings["tarot_spawn_mode"] = tarot_spawn_mode
+	game_settings["tarot_cell_probability"] = tarot_cell_probability
 	game_settings["clock_start_minutes"] = clock_start_minutes
 	game_settings["clock_increment"] = clock_increment
 	game_settings["clock_control_enabled"] = clock_control_enabled
@@ -3668,6 +3954,8 @@ func _apply_create_preset(mode: String) -> void:
 	eliminate_count_choice = 8
 	protect_count_choice = 8
 	cannon_range_choice = 2
+	tarot_spawn_mode = "count"
+	tarot_cell_probability = 30
 	_set_preset_clock()
 	if mode == "standard":
 		board_size_choice = 5
@@ -3692,6 +3980,8 @@ func _apply_create_preset(mode: String) -> void:
 		refill_delay_choice = 2
 		king_hp_choice = 2
 		castle_hp_choice = 2
+		tarot_spawn_mode = "per_cell"
+		tarot_cell_probability = 30
 		tarot_probabilities = [30, 19, 16, 8, 1]
 		tarot_refill_probabilities = [30, 19, 16, 8, 1]
 	_save_create_choices()
@@ -3706,13 +3996,14 @@ func _current_create_preset() -> String:
 		and eliminate_count_choice == 8
 		and protect_count_choice == 8
 		and clock_start_minutes == 3
-		and clock_increment == 20
+		and clock_increment == 10
 		and not clock_control_enabled
 	)
 	if not common_ok:
 		return ""
 	if (
 		castle_hp_choice == -1
+		and tarot_spawn_mode == "count"
 		and board_size_choice == 5
 		and cannon_range_choice == 2
 		and refill_mode == "after_three"
@@ -3724,6 +4015,7 @@ func _current_create_preset() -> String:
 		return "standard"
 	if (
 		castle_hp_choice == -1
+		and tarot_spawn_mode == "count"
 		and board_size_choice == 6
 		and cannon_range_choice == 2
 		and refill_mode == "immediate"
@@ -3736,14 +4028,14 @@ func _current_create_preset() -> String:
 		return "advanced"
 	if (
 		castle_hp_choice == 2
+		and tarot_spawn_mode == "per_cell"
+		and tarot_cell_probability == 30
 		and board_size_choice == 5
 		and cannon_range_choice == 2
 		and refill_mode == "immediate"
 		and refill_delay_choice == 2
 		and king_hp_choice == 2
 		and community_slots_choice == 5
-		and _probs_match(tarot_probabilities, [30, 19, 16, 8, 1])
-		and _probs_match(tarot_refill_probabilities, [30, 19, 16, 8, 1])
 	):
 		return "fun"
 	return ""
@@ -3764,6 +4056,8 @@ func _create_summary_text() -> String:
 		tarot_probabilities[3],
 		tarot_probabilities[4],
 	]
+	if tarot_spawn_mode == "per_cell":
+		probs = "%d%% на клетку" % tarot_cell_probability
 	var timer := "%d+%d" % [clock_start_minutes, clock_increment]
 	if clock_control_enabled:
 		timer += " + контроль на %d-м" % clock_control_move
@@ -4788,6 +5082,32 @@ func _draw_game_over_overlay() -> void:
 			else "Вы покинули игру."
 		)
 		_label(panel, left_body, Vector2(40, 140), Vector2(580, 60), 15, TEXT_MAIN, HORIZONTAL_ALIGNMENT_CENTER)
+		_label(
+			panel,
+			"%s: Эло %d (%s)" % [
+				my_nickname if not my_nickname.is_empty() else "ВЫ",
+				my_rating,
+				_rating_change_text(my_rating_change),
+			],
+			Vector2(40, 208),
+			Vector2(580, 22),
+			13,
+			PLAYER_COLORS.get(my_side, TEXT_MAIN),
+			HORIZONTAL_ALIGNMENT_CENTER
+		)
+		_label(
+			panel,
+			"%s: Эло %d (%s)" % [
+				opponent_nickname if not opponent_nickname.is_empty() else "СОПЕРНИК",
+				opponent_rating,
+				_rating_change_text(opponent_rating_change),
+			],
+			Vector2(40, 236),
+			Vector2(580, 22),
+			13,
+			PLAYER_COLORS.get(opponent_side, TEXT_MAIN),
+			HORIZONTAL_ALIGNMENT_CENTER
+		)
 		var lobby_button := _make_button(panel, "В ЛОББИ", Vector2(100, 330), Vector2(190, 38))
 		lobby_button.pressed.connect(_enter_lobby)
 		var exit_button := _make_button(panel, "НОВАЯ ИГРА", Vector2(370, 330), Vector2(190, 38))
@@ -4827,18 +5147,22 @@ func _draw_game_over_overlay() -> void:
 	_draw_result_column(
 		panel,
 		Rect2(30, 126, 290, 150),
-		"ВЫ · " + PLAYER_NAMES.get(my_side, ""),
+		my_nickname if not my_nickname.is_empty() else "ВЫ",
 		my_side,
 		String(own_result.get("display_name", "—")),
-		own_cards
+		own_cards,
+		my_rating,
+		my_rating_change
 	)
 	_draw_result_column(
 		panel,
 		Rect2(340, 126, 290, 150),
-		"СОПЕРНИК · " + PLAYER_NAMES.get(opponent_side, ""),
+		opponent_nickname if not opponent_nickname.is_empty() else "СОПЕРНИК",
 		opponent_side,
 		String(opponent_result.get("display_name", "—")),
-		opponent_cards
+		opponent_cards,
+		opponent_rating,
+		opponent_rating_change
 	)
 
 	_label(
@@ -4857,13 +5181,19 @@ func _draw_game_over_overlay() -> void:
 	lobby_button.pressed.connect(_enter_lobby)
 
 
+func _rating_change_text(value: int) -> String:
+	return "+" + str(value) if value > 0 else str(value)
+
+
 func _draw_result_column(
 	parent: Control,
 	rect: Rect2,
 	title: String,
 	player: String,
 	display_name: String,
-	cards: Array
+	cards: Array,
+	rating: int,
+	rating_change: int
 ) -> void:
 	var panel := Panel.new()
 	panel.position = rect.position
@@ -4871,10 +5201,11 @@ func _draw_result_column(
 	panel.add_theme_stylebox_override("panel", _style_box(Color(0.035, 0.10, 0.068, 0.92), Color(0.50, 0.44, 0.26, 0.50), 1, 8))
 	parent.add_child(panel)
 
-	_label(panel, title, Vector2(12, 8), Vector2(266, 24), 14, PLAYER_COLORS.get(player, TEXT_MAIN))
-	_label(panel, display_name, Vector2(12, 36), Vector2(266, 28), 19, TEXT_MAIN)
+	_label(panel, title, Vector2(12, 6), Vector2(266, 24), 15, PLAYER_COLORS.get(player, TEXT_MAIN))
+	_label(panel, display_name, Vector2(12, 32), Vector2(266, 26), 17, TEXT_MAIN)
+	_label(panel, "Эло: %d (%s)" % [rating, _rating_change_text(rating_change)], Vector2(12, 58), Vector2(266, 18), 11, TEXT_DIM)
 
-	var description := _label(panel, _cards_text(cards), Vector2(12, 70), Vector2(266, 70), 12, TEXT_DIM)
+	var description := _label(panel, _cards_text(cards), Vector2(12, 82), Vector2(266, 60), 11, TEXT_DIM)
 	description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 
