@@ -7,9 +7,12 @@ const LOCAL_SERVER_URL := "ws://127.0.0.1:3322/ws"
 const GLOBAL_SERVER_URL := "ws://176.53.245.145:3322/ws"
 # Формат: 0.x.y. Второе число меняется при изменениях сервера,
 # третье — при изменениях только клиента.
-const CLIENT_VERSION := "0.4.0"
+const CLIENT_VERSION := "0.4.1"
 
-const VERSION_HISTORY_TEXT := """0.4.0
+const VERSION_HISTORY_TEXT := """0.4.1
+• Отступы в полях ввода.
+
+0.4.0
 • Обновлятор «Запустить.bat».
 • Щиты и ликвидация на поле.
 • Крупные картинки комбинаций.
@@ -747,8 +750,8 @@ func _build_profile_inputs() -> void:
 	nickname_input.add_theme_font_size_override("font_size", 14)
 	nickname_input.add_theme_color_override("font_color", TEXT_MAIN)
 	nickname_input.add_theme_color_override("font_placeholder_color", Color(0.62, 0.68, 0.60, 0.65))
-	nickname_input.add_theme_stylebox_override("normal", _style_box(Color(0.02, 0.06, 0.04, 0.96), Color(0.55, 0.49, 0.29, 0.8), 1, 6))
-	nickname_input.add_theme_stylebox_override("focus", _style_box(Color(0.035, 0.10, 0.065, 0.98), GOLD, 2, 6))
+	nickname_input.add_theme_stylebox_override("normal", _input_style_box(Color(0.02, 0.06, 0.04, 0.96), Color(0.55, 0.49, 0.29, 0.8), 1, 6))
+	nickname_input.add_theme_stylebox_override("focus", _input_style_box(Color(0.035, 0.10, 0.065, 0.98), GOLD, 2, 6))
 	nickname_input.text_changed.connect(_on_nickname_changed)
 	front_layer.add_child(nickname_input)
 
@@ -760,8 +763,8 @@ func _build_profile_inputs() -> void:
 	auth_username_input.add_theme_font_size_override("font_size", 14)
 	auth_username_input.add_theme_color_override("font_color", TEXT_MAIN)
 	auth_username_input.add_theme_color_override("font_placeholder_color", Color(0.62, 0.68, 0.60, 0.65))
-	auth_username_input.add_theme_stylebox_override("normal", _style_box(Color(0.02, 0.06, 0.04, 0.96), Color(0.55, 0.49, 0.29, 0.8), 1, 6))
-	auth_username_input.add_theme_stylebox_override("focus", _style_box(Color(0.035, 0.10, 0.065, 0.98), GOLD, 2, 6))
+	auth_username_input.add_theme_stylebox_override("normal", _input_style_box(Color(0.02, 0.06, 0.04, 0.96), Color(0.55, 0.49, 0.29, 0.8), 1, 6))
+	auth_username_input.add_theme_stylebox_override("focus", _input_style_box(Color(0.035, 0.10, 0.065, 0.98), GOLD, 2, 6))
 	front_layer.add_child(auth_username_input)
 
 	auth_password_input = LineEdit.new()
@@ -773,8 +776,8 @@ func _build_profile_inputs() -> void:
 	auth_password_input.add_theme_font_size_override("font_size", 14)
 	auth_password_input.add_theme_color_override("font_color", TEXT_MAIN)
 	auth_password_input.add_theme_color_override("font_placeholder_color", Color(0.62, 0.68, 0.60, 0.65))
-	auth_password_input.add_theme_stylebox_override("normal", _style_box(Color(0.02, 0.06, 0.04, 0.96), Color(0.55, 0.49, 0.29, 0.8), 1, 6))
-	auth_password_input.add_theme_stylebox_override("focus", _style_box(Color(0.035, 0.10, 0.065, 0.98), GOLD, 2, 6))
+	auth_password_input.add_theme_stylebox_override("normal", _input_style_box(Color(0.02, 0.06, 0.04, 0.96), Color(0.55, 0.49, 0.29, 0.8), 1, 6))
+	auth_password_input.add_theme_stylebox_override("focus", _input_style_box(Color(0.035, 0.10, 0.065, 0.98), GOLD, 2, 6))
 	front_layer.add_child(auth_password_input)
 
 	replay_search_input = LineEdit.new()
@@ -784,8 +787,8 @@ func _build_profile_inputs() -> void:
 	replay_search_input.mouse_filter = Control.MOUSE_FILTER_STOP
 	replay_search_input.add_theme_font_size_override("font_size", 12)
 	replay_search_input.add_theme_color_override("font_color", TEXT_MAIN)
-	replay_search_input.add_theme_stylebox_override("normal", _style_box(Color(0.02, 0.06, 0.04, 0.96), Color(0.55, 0.49, 0.29, 0.8), 1, 6))
-	replay_search_input.add_theme_stylebox_override("focus", _style_box(Color(0.035, 0.10, 0.065, 0.98), GOLD, 2, 6))
+	replay_search_input.add_theme_stylebox_override("normal", _input_style_box(Color(0.02, 0.06, 0.04, 0.96), Color(0.55, 0.49, 0.29, 0.8), 1, 6))
+	replay_search_input.add_theme_stylebox_override("focus", _input_style_box(Color(0.035, 0.10, 0.065, 0.98), GOLD, 2, 6))
 	replay_search_input.text_changed.connect(_on_replay_search_changed)
 	front_layer.add_child(replay_search_input)
 
@@ -5701,6 +5704,15 @@ func _style_box(bg: Color, border: Color, border_width: int, radius: int) -> Sty
 	box.corner_radius_top_right = radius
 	box.corner_radius_bottom_left = radius
 	box.corner_radius_bottom_right = radius
+	return box
+
+
+func _input_style_box(bg: Color, border: Color, border_width: int, radius: int) -> StyleBoxFlat:
+	var box := _style_box(bg, border, border_width, radius)
+	box.content_margin_left = 9
+	box.content_margin_right = 9
+	box.content_margin_top = 2
+	box.content_margin_bottom = 2
 	return box
 
 
