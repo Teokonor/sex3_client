@@ -7,9 +7,13 @@ const LOCAL_SERVER_URL := "ws://127.0.0.1:3322/ws"
 const GLOBAL_SERVER_URL := "ws://176.53.245.145:3322/ws"
 # Формат: 0.x.y. Второе число меняется при изменениях сервера,
 # третье — при изменениях только клиента.
-const CLIENT_VERSION := "0.4.1"
+const CLIENT_VERSION := "0.5.0"
 
-const VERSION_HISTORY_TEXT := """0.4.1
+const VERSION_HISTORY_TEXT := """0.5.0
+• Уникальные долгие таро.
+• Обновление клеток после ликвидации.
+
+0.4.1
 • Отступы в полях ввода.
 
 0.4.0
@@ -2485,11 +2489,15 @@ func _try_special_board_target(cell: Vector2i) -> void:
 
 func _has_random_field_targets() -> bool:
 	var source_index := _source_special_index()
+	var occupied: Dictionary = {}
+	for cell in pieces.values():
+		occupied[_cell_index(cell)] = true
 	for index in range(board.size()):
 		if (
 			board[index] != null
 			and index != source_index
 			and not board_auras.has(index)
+			and not occupied.has(index)
 		):
 			return true
 	return false
