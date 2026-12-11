@@ -7,9 +7,14 @@ const LOCAL_SERVER_URL := "ws://127.0.0.1:3322/ws"
 const GLOBAL_SERVER_URL := "ws://176.53.245.145:3322/ws"
 # Формат: 0.x.y. Второе число меняется при изменениях сервера,
 # третье — при изменениях только клиента.
-const CLIENT_VERSION := "0.3.0"
+const CLIENT_VERSION := "0.4.0"
 
-const VERSION_HISTORY_TEXT := """0.3.0
+const VERSION_HISTORY_TEXT := """0.4.0
+• Обновлятор «Запустить.bat».
+• Щиты и ликвидация на поле.
+• Крупные картинки комбинаций.
+
+0.3.0
 • Таро по клеткам.
 • Звук завершения хода соперника.
 • Анимация перемещения фигуры.
@@ -196,6 +201,7 @@ var castle_hp := {"white": 0, "black": 0}
 var hp_max := {"king": 2, "castle": 5}
 var castle_directions := {}
 var community_auras: Array[int] = []
+var board_auras: Array[int] = []
 var active_tarots: Array[String] = []
 var current_player := ""
 var match_cannon_range := 2
@@ -349,6 +355,7 @@ var deck_label: Label
 var hint_label: Label
 var collect_button: Button
 var skip_button: Button
+var special_random_button: Button
 var hide_pieces_button: Button
 var action_button: Button
 var debug_tarot_button: Button
@@ -588,6 +595,12 @@ func _build_static_ui() -> void:
 	var combinations_button := _make_button(ui_layer, "КОМБИНАЦИИ", Vector2(28, 506), Vector2(154, 32))
 	combinations_button.add_theme_font_size_override("font_size", 10)
 	combinations_button.pressed.connect(_open_combinations)
+
+	special_random_button = _make_button(ui_layer, "3 СЛУЧАЙНЫЕ", Vector2(190, 506), Vector2(130, 32))
+	special_random_button.add_theme_font_size_override("font_size", 9)
+	special_random_button.tooltip_text = "Удалить 3 случайные карты с поля без щитов"
+	special_random_button.visible = false
+	special_random_button.pressed.connect(_on_random_field_pressed)
 
 	hide_pieces_button = _make_button(ui_layer, "СКРЫТЬ ФИГУРЫ", Vector2(28, 540), Vector2(154, 30))
 	hide_pieces_button.tooltip_text = "Нажмите и удерживайте, чтобы увидеть карты под фигурами"
@@ -1539,6 +1552,12 @@ func _apply_server_state(state: Dictionary) -> void:
 		for slot in auras_payload:
 			community_auras.append(int(slot))
 
+	board_auras.clear()
+	var board_auras_payload = state.get("board_auras", [])
+	if board_auras_payload is Array:
+		for index in board_auras_payload:
+			board_auras.append(int(index))
+
 	active_tarots.clear()
 	var active_payload = state.get("active_tarots", [])
 	if active_payload is Array:
@@ -1689,6 +1708,7 @@ func _clear_game_view() -> void:
 	hp_max = {"king": 2, "castle": 5}
 	castle_directions = {}
 	community_auras.clear()
+	board_auras.clear()
 	active_tarots.clear()
 	current_player = ""
 	match_cannon_range = 2
@@ -1791,8 +1811,8 @@ func _on_piece_pressed(piece_id: String) -> void:
 	if not _can_interact():
 		return
 	if not special_mode.is_empty():
-		special_mode = ""
-		_render()
+		var target_cell: Vector2i = pieces[piece_id]
+		_try_special_board_target(target_cell)
 		return
 	if not piece_id.begins_with(my_side + "_"):
 		return
@@ -1821,6 +1841,7 @@ func _on_board_cell_pressed(cell: Vector2i) -> void:
 		return
 
 	if not special_mode.is_empty():
+		_try_special_board_target(cell)
 		return
 
 	if selected_piece_id.is_empty():
@@ -2428,6 +2449,57 @@ func _is_special_target_slot(index: int) -> bool:
 	return true
 
 
+func _source_special_index() -> int:
+	var king_id := my_side + "_king"
+	if not pieces.has(king_id):
+		return -1
+	var cell: Vector2i = pieces[king_id]
+	return _cell_index(cell)
+
+
+func _is_special_target_board_cell(cell: Vector2i) -> bool:
+	if special_mode.is_empty() or my_side.is_empty():
+		return false
+	if not _in_bounds(cell):
+		return false
+	var index := _cell_index(cell)
+	if board[index] == null:
+		return false
+	if index == _source_special_index():
+		return false
+	if special_mode == "protect":
+		return not board_auras.has(index)
+	if special_mode == "eliminate":
+		return board_auras.has(index)
+	return false
+
+
+func _try_special_board_target(cell: Vector2i) -> void:
+	if not _can_interact() or not _is_special_target_board_cell(cell):
+		return
+	_send_action("special", {"cell": [cell.x, cell.y]})
+
+
+func _has_random_field_targets() -> bool:
+	var source_index := _source_special_index()
+	for index in range(board.size()):
+		if (
+			board[index] != null
+			and index != source_index
+			and not board_auras.has(index)
+		):
+			return true
+	return false
+
+
+func _on_random_field_pressed() -> void:
+	if not _can_interact() or special_mode != "eliminate":
+		return
+	if not _has_random_field_targets():
+		return
+	_send_action("special", {"random_field": true})
+
+
 func _tarot_effect() -> String:
 	return String(tarot_pending.get("effect", ""))
 
@@ -3010,8 +3082,42 @@ func _render_walls() -> void:
 		walls_layer.add_child(line)
 
 
+func _render_board_special_helpers() -> void:
+	if board.is_empty() or board_size <= 0:
+		return
+	var cell_px := _board_cell_size()
+	for index in board_auras:
+		if index < 0 or index >= board.size() or board[index] == null:
+			continue
+		var cell := Vector2i(index % board_size, int(index / float(board_size)))
+		var shown := _display_cell(cell)
+		var cell_pos := BOARD_RECT.position + Vector2(shown.x * cell_px, shown.y * cell_px)
+		_add_shield_icon(help_layer, cell_pos + Vector2(14, cell_px - 14))
+
+	if not _can_interact() or special_mode.is_empty():
+		return
+	for index in range(board.size()):
+		var cell := Vector2i(index % board_size, int(index / float(board_size)))
+		if not _is_special_target_board_cell(cell):
+			continue
+		var shown := _display_cell(cell)
+		var cell_pos := BOARD_RECT.position + Vector2(shown.x * cell_px, shown.y * cell_px)
+		var frame := Panel.new()
+		frame.position = cell_pos
+		frame.size = Vector2(cell_px, cell_px)
+		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var border := (
+			Color(0.26, 0.68, 1.0, 0.95)
+			if special_mode == "protect"
+			else Color(0.85, 0.35, 1.0, 0.95)
+		)
+		frame.add_theme_stylebox_override("panel", _style_box(Color(0, 0, 0, 0), border, 2, 6))
+		help_layer.add_child(frame)
+
+
 func _render_tarot_help_buttons() -> void:
 	_clear(help_layer)
+	_render_board_special_helpers()
 	var cell_px := _board_cell_size()
 	for y in range(board_size):
 		for x in range(board_size):
@@ -3091,7 +3197,15 @@ func _render_pieces() -> void:
 		var hitbox := _make_invisible_button(pieces_layer, Vector2(cell_px, cell_px))
 		hitbox.position = cell_top_left
 		hitbox.tooltip_text = PIECE_NAMES[piece_id]
-		hitbox.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if _can_select(piece_id) else Control.CURSOR_ARROW
+		var special_target := (
+			not special_mode.is_empty()
+			and _is_special_target_board_cell(cell)
+		)
+		hitbox.mouse_default_cursor_shape = (
+			Control.CURSOR_POINTING_HAND
+			if special_target or _can_select(piece_id)
+			else Control.CURSOR_ARROW
+		)
 		if not tarot_pending.is_empty() or debug_tarot_mode:
 			hitbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		hitbox.pressed.connect(_on_piece_pressed.bind(piece_id))
@@ -3382,20 +3496,20 @@ func _draw_combinations() -> void:
 	panel.add_child(scroll)
 	var list := VBoxContainer.new()
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	list.add_theme_constant_override("separation", 4)
+	list.add_theme_constant_override("separation", 2)
 	scroll.add_child(list)
 	for entry in COMBINATION_EXAMPLES:
 		var row := HBoxContainer.new()
-		row.custom_minimum_size = Vector2(0, 48)
-		row.add_theme_constant_override("separation", 6)
+		row.custom_minimum_size = Vector2(0, 92)
+		row.add_theme_constant_override("separation", 8)
 		list.add_child(row)
-		var name_label := _label(row, String(entry["name"]), Vector2.ZERO, Vector2(150, 44), 12, TEXT_MAIN)
-		name_label.custom_minimum_size = Vector2(150, 0)
+		var name_label := _label(row, String(entry["name"]), Vector2.ZERO, Vector2(105, 88), 12, TEXT_MAIN)
+		name_label.custom_minimum_size = Vector2(105, 0)
 		name_label.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 		for card_id in entry["cards"]:
 			var card := TextureRect.new()
 			card.texture = _texture_for_card(String(card_id))
-			card.custom_minimum_size = Vector2(32, 44)
+			card.custom_minimum_size = Vector2(89, 89)
 			card.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 			card.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 			card.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -5233,6 +5347,7 @@ func _update_status() -> void:
 		deck_label.text = "В колоде: %d · сброс: %d" % [deck_count, discard_count]
 		collect_button.visible = false
 		skip_button.visible = false
+		special_random_button.visible = false
 		action_button.visible = false
 		debug_tarot_button.visible = false
 		hide_pieces_button.visible = true
@@ -5294,11 +5409,13 @@ func _update_status() -> void:
 				elif not tarot_pending.is_empty():
 					hint_label.text = _tarot_pending_hint()
 				elif not special_mode.is_empty():
-					hint_label.text = (
-						"Выберите общую карту слева для ликвидации."
-						if special_mode == "eliminate"
-						else "Выберите общую карту слева для защиты."
-					)
+					if special_mode == "eliminate":
+						hint_label.text = (
+							"Выберите карту слева или карту со щитом на поле. "
+							+ "Можно удалить 3 случайные карты с поля."
+						)
+					else:
+						hint_label.text = "Выберите карту слева или карту на поле для защиты."
 				elif current_player != my_side:
 					hint_label.text = "Ожидайте хода соперника."
 				else:
@@ -5336,6 +5453,11 @@ func _update_status() -> void:
 		or (special_mode.is_empty() and not _can_collect_for(my_side))
 	)
 	skip_button.visible = _can_interact() and not _has_any_action(my_side)
+	special_random_button.visible = (
+		special_mode == "eliminate"
+		and _can_interact()
+		and _has_random_field_targets()
+	)
 	action_button.text = (
 		"ВЫЙТИ ИЗ ИГРЫ"
 		if network_state == "playing" and not game_over

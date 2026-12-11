@@ -1,0 +1,25 @@
+{
+    "version":  "0.4.0",
+    "files":  [
+                  {
+                      "path":  "Sex3.exe",
+                      "sha256":  "b38c61f9803fb06f919bb94e380b5f7ce47c1880c89a5e880bd1cc2125fcc040",
+                      "size":  103076864
+                  },
+                  {
+                      "path":  "Sex3.pck",
+                      "sha256":  "918f79433999579ff758252e78dd55c0dba52f6d4aee39b186467af95b1a2e35",
+                      "size":  469696
+                  },
+                  {
+                      "path":  "Sex3.console.exe",
+                      "sha256":  "97e20a5486101371a7335bdc09be59900a4722dd02f4f54a644fc55e0fc6c30a",
+                      "size":  91136
+                  },
+                  {
+                      "path":  "updater.ps1",
+                      "sha256":  "23ed244bc44a17dd9d5bcaf78d8b31fc3f98f1cec69f4e3b78110c69e510fa02",
+                      "size":  8076
+                  }
+              ]
+}

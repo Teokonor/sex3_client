@@ -17,6 +17,8 @@ build/
 dist/
 *.tmp
 *.bak
+*.new
+.update_stage/
 *.swp
 *.orig
 *.rej

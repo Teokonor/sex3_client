@@ -4,3 +4,6 @@
 # Runtime package is binary and must be committed as-is.
 *.pck binary
 *.exe binary
+
+# Batch files should keep Windows line endings.
+*.bat -text
