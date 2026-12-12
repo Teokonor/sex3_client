@@ -7,9 +7,15 @@ const LOCAL_SERVER_URL := "ws://127.0.0.1:3322/ws"
 const GLOBAL_SERVER_URL := "ws://176.53.245.145:3322/ws"
 # Формат: 0.x.y. Второе число меняется при изменениях сервера,
 # третье — при изменениях только клиента.
-const CLIENT_VERSION := "0.5.0"
+const CLIENT_VERSION := "0.6.0"
 
-const VERSION_HISTORY_TEXT := """0.5.0
+const VERSION_HISTORY_TEXT := """0.6.0
+• Обновление клеток после гибели и телепорта фигур.
+• Пушка не стреляет через стены.
+• Новый выбор центра стенки.
+• Безудержное веселье: таро 23%.
+
+0.5.0
 • Уникальные долгие таро.
 • Обновление клеток после ликвидации.
 
@@ -217,6 +223,7 @@ var tarot_wheel_index := -1
 var tarot_devil_suit := ""
 var tarot_devil_rank := 0
 var tarot_tower_point := Vector2i(-1, -1)
+var tarot_tower_orientation := "vertical"
 var empress: Dictionary = {}
 var walls: Array = []
 var debug_tarot_mode := false
@@ -1507,6 +1514,7 @@ func _apply_server_state(state: Dictionary) -> void:
 		tarot_devil_suit = ""
 		tarot_devil_rank = 0
 		tarot_tower_point = Vector2i(-1, -1)
+		tarot_tower_orientation = "vertical"
 	tarot_pending = new_pending
 
 	var empress_raw = state.get("empress")
@@ -1727,6 +1735,7 @@ func _clear_game_view() -> void:
 	tarot_devil_suit = ""
 	tarot_devil_rank = 0
 	tarot_tower_point = Vector2i(-1, -1)
+	tarot_tower_orientation = "vertical"
 	empress = {}
 	walls = []
 	debug_tarot_mode = false
@@ -2426,16 +2435,20 @@ func _protected_cells(player: String) -> Array[Vector2i]:
 				var target: Vector2i = castle_cell + Vector2i(dx, dy)
 				if _in_bounds(target):
 					result.append(target)
-		return result
+	else:
+		for dx in range(match_cannon_range):
+			for dy in range(match_cannon_range):
+				if dx == 0 and dy == 0:
+					continue
+				var target: Vector2i = castle_cell + Vector2i(direction.x * dx, direction.y * dy)
+				if _in_bounds(target):
+					result.append(target)
 
-	for dx in range(match_cannon_range):
-		for dy in range(match_cannon_range):
-			if dx == 0 and dy == 0:
-				continue
-			var target: Vector2i = castle_cell + Vector2i(direction.x * dx, direction.y * dy)
-			if _in_bounds(target):
-				result.append(target)
-	return result
+	var filtered: Array[Vector2i] = []
+	for target in result:
+		if _wall_path_clear(castle_cell, target):
+			filtered.append(target)
+	return filtered
 
 
 func _is_move_target(cell: Vector2i) -> bool:
@@ -4106,7 +4119,7 @@ func _apply_create_preset(mode: String) -> void:
 		king_hp_choice = 2
 		castle_hp_choice = 2
 		tarot_spawn_mode = "per_cell"
-		tarot_cell_probability = 30
+		tarot_cell_probability = 23
 		tarot_probabilities = [30, 19, 16, 8, 1]
 		tarot_refill_probabilities = [30, 19, 16, 8, 1]
 	_save_create_choices()
@@ -4154,7 +4167,7 @@ func _current_create_preset() -> String:
 	if (
 		castle_hp_choice == 2
 		and tarot_spawn_mode == "per_cell"
-		and tarot_cell_probability == 30
+		and tarot_cell_probability == 23
 		and board_size_choice == 5
 		and cannon_range_choice == 2
 		and refill_mode == "immediate"
@@ -4533,45 +4546,15 @@ func _display_grid_point(point: Vector2i) -> Vector2i:
 	return point
 
 
-func _map_tower_direction(direction: String) -> String:
-	if my_side != "black":
-		return direction
-	return {
-		"left": "right",
-		"right": "left",
-		"up": "down",
-		"down": "up",
-	}.get(direction, direction)
-
-
-func _tower_direction_valid(point: Vector2i, visual_direction: String) -> bool:
-	var direction := _map_tower_direction(visual_direction)
-	var deltas := {
-		"left": Vector2i(-1, 0),
-		"right": Vector2i(1, 0),
-		"up": Vector2i(0, -1),
-		"down": Vector2i(0, 1),
-	}
-	if not deltas.has(direction):
-		return false
-	var delta: Vector2i = deltas[direction]
-	if delta.y == 0 and (point.y == 0 or point.y == board_size):
-		return false
-	if delta.x == 0 and (point.x == 0 or point.x == board_size):
-		return false
-	var next := point + delta
-	return next.x >= 0 and next.x <= board_size and next.y >= 0 and next.y <= board_size
-
-
 func _draw_tower_overlay() -> void:
 	var cell_px := _board_cell_size()
-	for gy in range(board_size + 1):
-		for gx in range(board_size + 1):
+	for gy in range(1, board_size):
+		for gx in range(1, board_size):
 			var point := Vector2i(gx, gy)
 			var shown := _display_grid_point(point)
 			var center := BOARD_RECT.position + Vector2(shown.x * cell_px, shown.y * cell_px)
 			var selected := point == tarot_tower_point
-			var size := 20.0 if selected else 14.0
+			var size := 24.0 if selected else 16.0
 			var button := Button.new()
 			button.flat = true
 			button.position = center - Vector2(size * 0.5, size * 0.5)
@@ -4579,45 +4562,82 @@ func _draw_tower_overlay() -> void:
 			button.focus_mode = Control.FOCUS_NONE
 			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 			button.add_theme_stylebox_override("normal", _style_box(
-				Color(0.95, 0.79, 0.38, 0.95) if selected else Color(0.75, 0.62, 0.30, 0.55),
-				GOLD if selected else Color(0.55, 0.48, 0.28, 0.75),
+				Color(1.0, 0.84, 0.35, 0.98) if selected else Color(0.82, 0.68, 0.30, 0.78),
+				GOLD if selected else Color(0.60, 0.50, 0.24, 0.90),
 				1,
-				10
+				12
 			))
-			button.add_theme_stylebox_override("hover", _style_box(Color(1.0, 0.86, 0.48, 1.0), GOLD, 2, 10))
+			button.add_theme_stylebox_override("hover", _style_box(Color(1.0, 0.88, 0.45, 1.0), GOLD, 2, 12))
 			button.pressed.connect(_on_tower_point_pressed.bind(point))
 			overlay_layer.add_child(button)
 
 	if tarot_tower_point.x < 0:
 		return
+
 	var shown_point := _display_grid_point(tarot_tower_point)
 	var center := BOARD_RECT.position + Vector2(shown_point.x * cell_px, shown_point.y * cell_px)
-	var directions := [
-		["left", "←", Vector2(-40, -12)],
-		["right", "→", Vector2(16, -12)],
-		["up", "↑", Vector2(-12, -40)],
-		["down", "↓", Vector2(-12, 16)],
-	]
-	for entry in directions:
-		var direction := String(entry[0])
-		if not _tower_direction_valid(tarot_tower_point, direction):
-			continue
-		var button := _make_button(overlay_layer, String(entry[1]), center + Vector2(entry[2]), Vector2(24, 24))
-		button.add_theme_font_size_override("font_size", 13)
-		button.pressed.connect(_on_tower_direction_pressed.bind(direction))
+	var vertical := tarot_tower_orientation == "vertical"
+	var start := center + (
+		Vector2(0, -cell_px) if vertical else Vector2(-cell_px, 0)
+	)
+	var finish := center + (
+		Vector2(0, cell_px) if vertical else Vector2(cell_px, 0)
+	)
+
+	var shadow := Line2D.new()
+	shadow.points = PackedVector2Array([start, finish])
+	shadow.width = 12.0
+	shadow.default_color = Color(0.01, 0.02, 0.015, 0.45)
+	shadow.antialiased = true
+	overlay_layer.add_child(shadow)
+
+	var outline := Line2D.new()
+	outline.points = PackedVector2Array([start, finish])
+	outline.width = 7.0
+	outline.default_color = Color(1.0, 0.82, 0.30, 0.55)
+	outline.antialiased = true
+	overlay_layer.add_child(outline)
+
+	var rotate := _make_button(
+		overlay_layer,
+		"↻" if vertical else "↺",
+		center + Vector2(-38, -42),
+		Vector2(28, 28)
+	)
+	rotate.add_theme_font_size_override("font_size", 16)
+	rotate.tooltip_text = "Повернуть стенку"
+	rotate.pressed.connect(_on_tower_rotate_pressed)
+
+	var confirm := _make_button(
+		overlay_layer,
+		"✓",
+		center + Vector2(10, -42),
+		Vector2(28, 28)
+	)
+	confirm.add_theme_font_size_override("font_size", 16)
+	confirm.tooltip_text = "Поставить стенку"
+	confirm.pressed.connect(_on_tower_confirm_pressed)
 
 
 func _on_tower_point_pressed(point: Vector2i) -> void:
 	tarot_tower_point = point
+	tarot_tower_orientation = "vertical"
 	_render()
 
 
-func _on_tower_direction_pressed(direction: String) -> void:
+func _on_tower_rotate_pressed() -> void:
+	tarot_tower_orientation = (
+		"horizontal" if tarot_tower_orientation == "vertical" else "vertical"
+	)
+	_render()
+
+
+func _on_tower_confirm_pressed() -> void:
 	if tarot_tower_point.x < 0:
 		return
 	_send_tarot_choice({
 		"point": [tarot_tower_point.x, tarot_tower_point.y],
-		"direction": _map_tower_direction(direction),
+		"orientation": tarot_tower_orientation,
 	})
 
 
@@ -5520,8 +5540,8 @@ func _tarot_pending_hint() -> String:
 			return "Таро: выберите масть и номинал."
 		"tower":
 			if tarot_tower_point.x < 0:
-				return "Таро: выберите точку стенки."
-			return "Таро: выберите направление стенки."
+				return "Таро: выберите центр стенки."
+			return "Таро: поверните стенку и нажмите галочку."
 		_:
 			return "Выберите цель для эффекта таро."
 

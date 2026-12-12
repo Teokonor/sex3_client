@@ -1,5 +1,5 @@
 {
-    "version":  "0.5.0",
+    "version":  "0.6.0",
     "files":  [
                   {
                       "path":  "Sex3.exe",
@@ -8,8 +8,8 @@
                   },
                   {
                       "path":  "Sex3.pck",
-                      "sha256":  "28cfcda9619815210c04c6949c0537aa28a6b5ecf23f65cba81d83cbe94426e7",
-                      "size":  469888
+                      "sha256":  "c418247a1634948a17e251e50c9862c76583db3a40dbac6d1915e9e4bd686af0",
+                      "size":  470176
                   },
                   {
                       "path":  "Sex3.console.exe",
