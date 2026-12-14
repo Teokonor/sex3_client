@@ -1,0 +1,448 @@
+class_name MatchState
+extends RefCounted
+
+const ADJACENT_OFFSETS := [
+	Vector2i(-1, -1), Vector2i(0, -1), Vector2i(1, -1),
+	Vector2i(-1, 0), Vector2i(1, 0),
+	Vector2i(-1, 1), Vector2i(0, 1), Vector2i(1, 1),
+]
+const KNIGHT_OFFSETS := [
+	Vector2i(1, -2), Vector2i(2, -1), Vector2i(2, 1), Vector2i(1, 2),
+	Vector2i(-1, 2), Vector2i(-2, 1), Vector2i(-2, -1), Vector2i(-1, -2),
+]
+const ROOK_DIRECTIONS := [
+	Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+]
+const BISHOP_DIRECTIONS := [
+	Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1),
+]
+const QUEEN_DIRECTIONS := [
+	Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+	Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1),
+]
+const CASTLE_DIRECTION_CELLS := {
+	"ne": Vector2i(1, -1),
+	"se": Vector2i(1, 1),
+	"sw": Vector2i(-1, 1),
+	"nw": Vector2i(-1, -1),
+}
+
+var deck_count := 0
+var discard_count := 0
+var board_size := 5
+var community_slots := 5
+var board: Array = []
+var community: Array = [null, null, null, null, null]
+var hands: Dictionary = {"white": [], "black": []}
+var pieces: Dictionary = {}
+var king_hp := {"white": 0, "black": 0}
+var castle_hp := {"white": 0, "black": 0}
+var hp_max := {"king": 2, "castle": 5}
+var castle_directions := {}
+var community_auras: Array[int] = []
+var board_auras: Array[int] = []
+var active_tarots: Array[String] = []
+var current_player := ""
+var match_cannon_range := 2
+var tarot_pending: Dictionary = {}
+var tarot_wheel_index := -1
+var empress: Dictionary = {}
+var walls: Array = []
+var game_over := false
+var my_side := ""
+var opponent_side := ""
+var network_state := "idle"
+var server_error := ""
+var pending_action := false
+var search_role := ""
+var clock_remaining := {"white": 0.0, "black": 0.0}
+var clock_current := ""
+var clock_move_counts := {"white": 0, "black": 0}
+var my_nickname := ""
+var opponent_nickname := ""
+var my_rating := 1200
+var opponent_rating := 1200
+var my_rating_change := 0
+var opponent_rating_change := 0
+var selected_piece_id := ""
+var special_mode := ""
+var pieces_hidden := false
+var replay_mode := false
+var replay_index := 0
+var replay_states: Array = []
+
+
+func _can_interact() -> bool:
+	return (
+		network_state == "playing"
+		and not game_over
+		and not pending_action
+		and not replay_mode
+		and my_side != ""
+		and current_player == my_side
+		and tarot_pending.is_empty()
+	)
+
+
+
+func _can_choose_tarot() -> bool:
+	return (
+		network_state == "playing"
+		and not game_over
+		and not pending_action
+		and not replay_mode
+		and my_side != ""
+		and current_player == my_side
+		and not tarot_pending.is_empty()
+	)
+
+
+
+func _can_collect_for(player: String) -> bool:
+	if not pieces.has(player + "_king"):
+		return false
+	var king_cell: Vector2i = pieces[player + "_king"]
+	var card = board[_cell_index(king_cell)]
+	if card == null:
+		return false
+	if String(card.get("kind", "card")) == "tarot":
+		return true
+	if _all_slots_filled():
+		return false
+
+	for slot in community:
+		if slot == null:
+			return true
+	return false
+
+
+
+func _has_any_action(player: String) -> bool:
+	if not _player_has_pieces(player):
+		return false
+
+	# Пушку 2×2 всегда можно повернуть — это тоже ход.
+	if pieces.has(player + "_castle") and match_cannon_range == 2:
+		return true
+
+	if _can_collect_for(player):
+		return true
+
+	for piece_id in [player + "_king", player + "_castle"]:
+		if not pieces.has(piece_id):
+			continue
+		if not _movement_targets(piece_id).is_empty():
+			return true
+	return false
+
+
+
+func _card_under_piece(piece_id: String):
+	if not pieces.has(piece_id):
+		return null
+	var cell: Vector2i = pieces[piece_id]
+	return board[_cell_index(cell)]
+
+
+
+func _movement_mode(piece_id: String) -> String:
+	var card = _card_under_piece(piece_id)
+	if card == null:
+		return "adjacent"
+
+	match int(card["rank"]):
+		11:
+			return "knight"
+		12:
+			return "bishop"
+		13:
+			return "rook"
+		14:
+			return "queen"
+		_:
+			return "adjacent"
+
+
+
+func _movement_targets(piece_id: String) -> Array[Vector2i]:
+	var targets: Array[Vector2i] = []
+	if not pieces.has(piece_id):
+		return targets
+
+	var origin: Vector2i = pieces[piece_id]
+	var mode := _movement_mode(piece_id)
+	match mode:
+		"knight":
+			for offset in KNIGHT_OFFSETS:
+				var target: Vector2i = origin + offset
+				if _in_bounds(target) and not _is_occupied(target, piece_id):
+					targets.append(target)
+		"bishop", "rook", "queen":
+			var directions: Array = BISHOP_DIRECTIONS
+			if mode == "rook":
+				directions = ROOK_DIRECTIONS
+			elif mode == "queen":
+				directions = QUEEN_DIRECTIONS
+
+			for direction in directions:
+				var target: Vector2i = origin + direction
+				while _in_bounds(target):
+					if _is_occupied(target, piece_id):
+						break
+					targets.append(target)
+					target += direction
+		_:
+			for offset in ADJACENT_OFFSETS:
+				var target: Vector2i = origin + offset
+				if _in_bounds(target) and not _is_occupied(target, piece_id):
+					targets.append(target)
+
+	if mode == "knight":
+		return targets
+	var filtered: Array[Vector2i] = []
+	for target in targets:
+		if _wall_path_clear(origin, target):
+			filtered.append(target)
+	return filtered
+
+
+
+func _has_wall(orient: String, x: int, y: int) -> bool:
+	for segment in walls:
+		if String(segment[0]) == orient and int(segment[1]) == x and int(segment[2]) == y:
+			return true
+	return false
+
+
+
+func _wall_blocks_step(start: Vector2i, end: Vector2i) -> bool:
+	var dx := end.x - start.x
+	var dy := end.y - start.y
+	if dx != 0 and dy != 0:
+		var vx := maxi(start.x, end.x)
+		var vy := maxi(start.y, end.y)
+		var north := _has_wall("h", vx - 1, vy)
+		var south := _has_wall("h", vx, vy)
+		var west := _has_wall("v", vx, vy - 1)
+		var east := _has_wall("v", vx, vy)
+		if dx * dy > 0:
+			return (north or east) and (south or west)
+		return (north or west) and (south or east)
+	if dx != 0:
+		return _has_wall("v", maxi(start.x, end.x), start.y)
+	return _has_wall("h", start.x, maxi(start.y, end.y))
+
+
+
+func _wall_path_clear(origin: Vector2i, target: Vector2i) -> bool:
+	var dx := 0 if target.x == origin.x else (1 if target.x > origin.x else -1)
+	var dy := 0 if target.y == origin.y else (1 if target.y > origin.y else -1)
+	var current := origin
+	while current != target:
+		var next := current + Vector2i(dx, dy)
+		if _wall_blocks_step(current, next):
+			return false
+		current = next
+	return true
+
+
+
+func _player_has_pieces(player: String) -> bool:
+	return pieces.has(player + "_king") or pieces.has(player + "_castle")
+
+
+
+func _other_player(player: String) -> String:
+	return "black" if player == "white" else "white"
+
+
+
+func _protected_cells(player: String) -> Array[Vector2i]:
+	var result: Array[Vector2i] = []
+	var castle_id := player + "_castle"
+	if not pieces.has(castle_id):
+		return result
+
+	var castle_cell: Vector2i = pieces[castle_id]
+	var direction_key := String(castle_directions.get(castle_id, "nw"))
+	if not CASTLE_DIRECTION_CELLS.has(direction_key):
+		direction_key = "nw"
+	var direction: Vector2i = CASTLE_DIRECTION_CELLS[direction_key]
+
+	# 2×2 — пушка в углу и стреляет по диагонали; 3×3 — пушка в центре.
+	if match_cannon_range == 3:
+		for dx in [-1, 0, 1]:
+			for dy in [-1, 0, 1]:
+				if dx == 0 and dy == 0:
+					continue
+				var target: Vector2i = castle_cell + Vector2i(dx, dy)
+				if _in_bounds(target):
+					result.append(target)
+	else:
+		for dx in range(match_cannon_range):
+			for dy in range(match_cannon_range):
+				if dx == 0 and dy == 0:
+					continue
+				var target: Vector2i = castle_cell + Vector2i(direction.x * dx, direction.y * dy)
+				if _in_bounds(target):
+					result.append(target)
+
+	var filtered: Array[Vector2i] = []
+	for target in result:
+		if _wall_path_clear(castle_cell, target):
+			filtered.append(target)
+	return filtered
+
+
+
+func _is_move_target(cell: Vector2i) -> bool:
+	if selected_piece_id.is_empty() or not pieces.has(selected_piece_id):
+		return false
+	return _movement_targets(selected_piece_id).has(cell)
+
+
+
+func _is_special_target_slot(index: int) -> bool:
+	if special_mode.is_empty() or my_side.is_empty():
+		return false
+	if index < 0 or index >= community.size():
+		return false
+	if community[index] == null:
+		return false
+	if special_mode == "protect" and community_auras.has(index):
+		return false
+	return true
+
+
+
+func _source_special_index() -> int:
+	var king_id := my_side + "_king"
+	if not pieces.has(king_id):
+		return -1
+	var cell: Vector2i = pieces[king_id]
+	return _cell_index(cell)
+
+
+
+func _is_special_target_board_cell(cell: Vector2i) -> bool:
+	if special_mode.is_empty() or my_side.is_empty():
+		return false
+	if not _in_bounds(cell):
+		return false
+	var index := _cell_index(cell)
+	if board[index] == null:
+		return false
+	if index == _source_special_index():
+		return false
+	if special_mode == "protect":
+		return not board_auras.has(index)
+	if special_mode == "eliminate":
+		return board_auras.has(index)
+	return false
+
+
+
+func _has_random_field_targets() -> bool:
+	var source_index := _source_special_index()
+	var occupied: Dictionary = {}
+	for cell in pieces.values():
+		occupied[_cell_index(cell)] = true
+	for index in range(board.size()):
+		if (
+			board[index] != null
+			and index != source_index
+			and not board_auras.has(index)
+			and not occupied.has(index)
+		):
+			return true
+	return false
+
+
+
+func _tarot_effect() -> String:
+	return String(tarot_pending.get("effect", ""))
+
+
+
+func _is_tarot_board_target(cell: Vector2i) -> bool:
+	if not _can_choose_tarot() or not _in_bounds(cell):
+		return false
+	var effect := _tarot_effect()
+	if effect == "chariot":
+		return not _is_occupied(cell)
+	if effect in ["strength", "hanged_man"]:
+		var card = board[_cell_index(cell)]
+		return card != null and String(card.get("kind", "card")) == "card"
+	if effect == "wheel":
+		if tarot_wheel_index < 0:
+			return false
+		var card = board[_cell_index(cell)]
+		return card != null and String(card.get("kind", "card")) == "card"
+	return false
+
+
+
+func _is_tarot_slot_target(index: int) -> bool:
+	if not _can_choose_tarot():
+		return false
+	var effect := _tarot_effect()
+	if effect not in ["star", "moon", "sun", "world", "strength", "hanged_man"]:
+		return false
+	if index < 0 or index >= community.size():
+		return false
+	if community_auras.has(index):
+		return false
+	var card = community[index]
+	return card != null and String(card.get("kind", "card")) == "card"
+
+
+
+func _is_tarot_hand_target(index: int) -> bool:
+	if not _can_choose_tarot():
+		return false
+	var effect := _tarot_effect()
+	if effect not in ["strength", "hanged_man", "wheel"]:
+		return false
+	return index >= 0 and index < hands.get(my_side, []).size()
+
+
+
+func _is_occupied(cell: Vector2i, except_piece_id := "") -> bool:
+	for piece_id in pieces.keys():
+		if piece_id == except_piece_id:
+			continue
+		if pieces[piece_id] == cell:
+			return true
+	return false
+
+
+
+func _in_bounds(cell: Vector2i) -> bool:
+	return cell.x >= 0 and cell.x < board_size and cell.y >= 0 and cell.y < board_size
+
+
+
+func _cell_index(cell: Vector2i) -> int:
+	return cell.y * board_size + cell.x
+
+
+
+func _all_slots_filled() -> bool:
+	for card in community:
+		if card == null:
+			return false
+	return true
+
+
+
+func _display_cell(cell: Vector2i) -> Vector2i:
+	if my_side == "black":
+		return Vector2i(board_size - 1 - cell.x, board_size - 1 - cell.y)
+	return cell
+
+
+
+func _empress_active() -> bool:
+	return bool(empress.get("active", false)) and not game_over
+
+

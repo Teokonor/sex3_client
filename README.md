@@ -272,9 +272,18 @@ godot --path sex3_client -- --server=ws://ДРУГОЙ_АДРЕС:3322/ws
 sex3_client/
 ├── project.godot
 ├── scenes/
-│   └── main.tscn
+│   ├── main.tscn
+│   ├── screens/      # лобби, авторизация, игровой экран, таймер
+│   └── overlays/     # меню, диалоги, результаты, крестики-нолики
 ├── scripts/
-│   └── main.gd      # сетевой клиент, отрисовка поля и команд
+│   ├── main.gd       # контроллер: сеть, состояние, команды игрока
+│   ├── core/         # NetworkClient, MatchState, AuthClient, SettingsStore, ReplayClient
+│   ├── screens/      # игровой экран
+│   ├── ui/           # экраны и оверлеи, общая тема
+│   ├── client_data.gd
+│   ├── move_effects.gd
+│   ├── replay_filters.gd
+│   └── ui_factory.gd
 └── sprites/
     ├── cards/       # 52 карты + m_0, m_1, m_s
     ├── table1.png
@@ -286,9 +295,17 @@ sex3_client/
 sex3_server/
 ├── run.py           # запуск uvicorn, один воркер
 ├── requirements.txt
+├── requirements-dev.txt
+├── pytest.ini
+├── tests/           # API, WebSocket и правила игры
 └── app/
     ├── main.py      # FastAPI, WebSocket, матчмейкинг
     ├── game.py      # авторитетные правила игры
+    ├── board.py     # геометрия поля и стенок
+    ├── deck.py      # колода и спецкарты
+    ├── tarot.py     # определения таро
+    ├── settings.py  # настройки и их нормализация
+    ├── auth_routes.py
     └── poker.py     # покерные комбинации
 ```
 

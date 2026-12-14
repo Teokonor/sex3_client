@@ -1,0 +1,71 @@
+class_name LeaderboardOverlay
+extends OverlayBase
+
+
+func _build() -> void:
+	add_backdrop(0.86)
+	var panel := add_panel(Vector2(202, 54), Vector2(620, 470))
+
+	var server_name := "ЛОКАЛ" if app.leaderboard_mode == "local" else "ГЛОБАЛ"
+	label(
+		panel,
+		"ТАБЛИЦА ЛИДЕРОВ",
+		Vector2(0, 14),
+		Vector2(620, 30),
+		22,
+		UiTheme.GOLD,
+		HORIZONTAL_ALIGNMENT_CENTER
+	)
+	label(
+		panel,
+		"СЕРВЕР: " + server_name,
+		Vector2(0, 46),
+		Vector2(620, 18),
+		11,
+		UiTheme.TEXT_DIM,
+		HORIZONTAL_ALIGNMENT_CENTER
+	)
+
+	var text := RichTextLabel.new()
+	text.position = Vector2(38, 74)
+	text.size = Vector2(544, 316)
+	text.bbcode_enabled = false
+	text.fit_content = false
+	text.scroll_active = true
+	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	text.add_theme_font_size_override("normal_font_size", 13)
+	text.add_theme_color_override("default_color", UiTheme.TEXT_MAIN)
+
+	if app.leaderboard_loading:
+		text.text = "Загрузка..."
+	elif not String(app.leaderboard_error).is_empty():
+		text.text = String(app.leaderboard_error)
+	elif app.leaderboard_players.is_empty():
+		text.text = "Пока нет игроков."
+	else:
+		var lines: Array[String] = []
+		for i in range(app.leaderboard_players.size()):
+			var item = app.leaderboard_players[i]
+			if not (item is Dictionary):
+				continue
+			lines.append(
+				"%d. %s — %d" % [
+					i + 1,
+					String(item.get("username", "")),
+					int(item.get("rating", 1200)),
+				]
+			)
+		text.text = "\n".join(PackedStringArray(lines))
+	panel.add_child(text)
+
+	label(
+		panel,
+		"Другой сервер — переключите его в лобби.",
+		Vector2(40, 392),
+		Vector2(540, 16),
+		9,
+		UiTheme.TEXT_DIM,
+		HORIZONTAL_ALIGNMENT_CENTER
+	)
+	var back := button(panel, "НАЗАД", Vector2(220, 416), Vector2(180, 36))
+	back.pressed.connect(app._close_leaderboard)
