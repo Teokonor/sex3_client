@@ -129,6 +129,7 @@ var replay_index := 0
 var replay_states: Array = []
 var rules_expanded := false
 var debug_tarot_mode := false
+var _last_tick_second := -1
 var tarot_wheel_index := -1
 var tarot_tower_point := Vector2i(-1, -1)
 
@@ -786,7 +787,21 @@ func _draw_hand(cards: Array, origin: Vector2, owner: String = "") -> void:
 		hands_layer.add_child(texture_rect)
 
 		if owner == my_side and app.match_state._is_tarot_hand_target(i):
-			if app.match_state._tarot_effect() == "wheel" and i == tarot_wheel_index:
+			var effect: String = app.match_state._tarot_effect()
+			if effect == "wheel" and tarot_wheel_index < 0:
+				var highlight := ColorRect.new()
+				highlight.position = position
+				highlight.size = Vector2(HAND_SIZE, HAND_SIZE)
+				highlight.color = Color(0.58, 0.35, 1.0, 0.28)
+				highlight.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				hands_layer.add_child(highlight)
+				var outline := Panel.new()
+				outline.position = position - Vector2(2, 2)
+				outline.size = Vector2(HAND_SIZE + 4.0, HAND_SIZE + 4.0)
+				outline.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				outline.add_theme_stylebox_override("panel", _style_box(Color(0, 0, 0, 0), Color(0.76, 0.55, 1.0, 0.95), 3, 6))
+				hands_layer.add_child(outline)
+			if effect == "wheel" and i == tarot_wheel_index:
 				var selected := Panel.new()
 				selected.position = position - Vector2(2, 2)
 				selected.size = Vector2(HAND_SIZE + 4.0, HAND_SIZE + 4.0)
@@ -1229,12 +1244,12 @@ func _tarot_pending_hint() -> String:
 		"chariot":
 			return "Таро: выберите свободную клетку."
 		"strength":
-			return "Таро: выберите карту, номинал +1."
+			return "Таро: выберите карту на поле или слева, номинал +1."
 		"hanged_man":
-			return "Таро: выберите карту, номинал −1."
+			return "Таро: выберите карту на поле или слева, номинал −1."
 		"wheel":
 			if tarot_wheel_index < 0:
-				return "Таро: выберите карту в руке."
+				return "Таро: выберите подсвеченную карту в руке."
 			return "Таро: выберите карту на поле."
 		"star", "moon", "sun", "world":
 			return "Таро: выберите карту слева."
@@ -1293,6 +1308,7 @@ func _update_clock_labels() -> void:
 	if own_clock_label == null or opponent_clock_label == null:
 		return
 	if my_side.is_empty():
+		_last_tick_second = -1
 		own_clock_label.text = ""
 		opponent_clock_label.text = ""
 		return
@@ -1306,6 +1322,22 @@ func _update_clock_labels() -> void:
 		"font_color",
 		GOLD if clock_current == opponent_side else TEXT_MAIN
 	)
+	_maybe_play_clock_tick()
+
+
+func _maybe_play_clock_tick() -> void:
+	if game_over or replay_mode or network_state != "playing":
+		_last_tick_second = -1
+		return
+	var remaining := float(clock_remaining.get(my_side, 0.0))
+	if remaining <= 0.0 or remaining > 10.0:
+		_last_tick_second = -1
+		return
+	var second := ceili(remaining)
+	if second == _last_tick_second:
+		return
+	_last_tick_second = second
+	move_effects.play_clock_tick()
 
 
 func _update_hp_group(

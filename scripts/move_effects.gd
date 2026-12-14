@@ -8,6 +8,7 @@ var pending_move_animations: Array = []
 var move_animations: Array = []
 var animated_piece_ids: Dictionary = {}
 var turn_sound_player: AudioStreamPlayer
+var clock_tick_player: AudioStreamPlayer
 
 
 func _init(host_node: Control) -> void:
@@ -50,6 +51,43 @@ func play_turn_sound() -> void:
 	ensure_turn_sound()
 	if turn_sound_player != null:
 		turn_sound_player.play()
+
+
+func ensure_clock_tick() -> void:
+	if clock_tick_player != null:
+		return
+	clock_tick_player = AudioStreamPlayer.new()
+	clock_tick_player.stream = make_clock_tick()
+	clock_tick_player.volume_db = -14.0
+	host.add_child(clock_tick_player)
+
+
+func make_clock_tick() -> AudioStreamWAV:
+	var rate := 22050
+	var duration := 0.055
+	var count := int(rate * duration)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	for i in range(count):
+		var t := float(i) / float(rate)
+		var envelope := exp(-t * 70.0)
+		var tone := sin(TAU * 1500.0 * t) * 0.75 + sin(TAU * 2400.0 * t) * 0.20
+		var sample := int(clamp(tone * envelope, -1.0, 1.0) * 32767.0)
+		data.encode_s16(i * 2, sample)
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = rate
+	stream.stereo = false
+	stream.data = data
+	return stream
+
+
+func play_clock_tick() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	ensure_clock_tick()
+	if clock_tick_player != null:
+		clock_tick_player.play()
 
 
 func is_piece_animating(piece_id: String) -> bool:

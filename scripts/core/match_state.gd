@@ -401,7 +401,7 @@ func _is_tarot_hand_target(index: int) -> bool:
 	if not _can_choose_tarot():
 		return false
 	var effect := _tarot_effect()
-	if effect not in ["strength", "hanged_man", "wheel"]:
+	if effect != "wheel":
 		return false
 	return index >= 0 and index < hands.get(my_side, []).size()
 

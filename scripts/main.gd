@@ -1271,12 +1271,8 @@ func _handle_tarot_board_cell(cell: Vector2i) -> void:
 func _on_hand_card_pressed(index: int) -> void:
 	if not match_state._is_tarot_hand_target(index):
 		return
-	var effect := match_state._tarot_effect()
-	if effect == "wheel":
-		match_state.tarot_wheel_index = index
-		_render()
-		return
-	_send_tarot_choice({"target": "hand", "index": index})
+	match_state.tarot_wheel_index = index
+	_render()
 
 
 func _board_cell_size() -> float:
