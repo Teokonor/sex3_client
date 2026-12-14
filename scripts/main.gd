@@ -7,61 +7,9 @@ const LOCAL_SERVER_URL := "ws://127.0.0.1:3322/ws"
 const GLOBAL_SERVER_URL := "ws://176.53.245.145:3322/ws"
 # Формат: 0.x.y. Второе число меняется при изменениях сервера,
 # третье — при изменениях только клиента.
-const CLIENT_VERSION := "0.6.0"
+const CLIENT_VERSION := "0.7.0"
 
-const VERSION_HISTORY_TEXT := """0.6.0
-• Обновление клеток после гибели и телепорта фигур.
-• Пушка не стреляет через стены.
-• Новый выбор центра стенки.
-• Безудержное веселье: таро 23%.
 
-0.5.0
-• Уникальные долгие таро.
-• Обновление клеток после ликвидации.
-
-0.4.1
-• Отступы в полях ввода.
-
-0.4.0
-• Обновлятор «Запустить.bat».
-• Щиты и ликвидация на поле.
-• Крупные картинки комбинаций.
-
-0.3.0
-• Таро по клеткам.
-• Звук завершения хода соперника.
-• Анимация перемещения фигуры.
-• Таймер 3+10.
-• Никнеймы и Эло в итогах.
-• Комбинации с картинками.
-
-0.2.0
-• Размер стола вместо общих ячеек.
-• Активные карты таро на столе.
-• Эффект The Magician: стрит и флеш из 4 карт.
-• Пресет «Безудержное веселье».
-• Таймер 3+20 по умолчанию.
-
-0.1.0
-• Таблица лидеров.
-• История версий.
-• Пресеты создания матча.
-
-0.0.0
-• Базовый релиз: таро, Эло, повторы, таймер, настройки партии."""
-
-const COMBINATION_EXAMPLES := [
-	{"name": "Роял-флеш", "cards": ["spades_10", "spades_jack", "spades_queen", "spades_king", "spades_ace"]},
-	{"name": "Стрит-флеш", "cards": ["hearts_9", "hearts_10", "hearts_jack", "hearts_queen", "hearts_king"]},
-	{"name": "Каре", "cards": ["clubs_8", "diamonds_8", "hearts_8", "spades_8", "clubs_ace"]},
-	{"name": "Фулл-хаус", "cards": ["clubs_8", "diamonds_8", "hearts_8", "clubs_7", "diamonds_7"]},
-	{"name": "Флеш", "cards": ["hearts_ace", "hearts_king", "hearts_queen", "hearts_9", "hearts_4"]},
-	{"name": "Стрит", "cards": ["clubs_5", "diamonds_6", "hearts_7", "spades_8", "clubs_9"]},
-	{"name": "Сет", "cards": ["clubs_8", "diamonds_8", "hearts_8", "clubs_ace", "diamonds_king"]},
-	{"name": "Две пары", "cards": ["clubs_8", "diamonds_8", "hearts_7", "spades_7", "clubs_ace"]},
-	{"name": "Пара", "cards": ["clubs_8", "diamonds_8", "hearts_ace", "spades_king", "clubs_queen"]},
-	{"name": "Старшая карта", "cards": ["hearts_ace", "spades_king", "clubs_queen", "diamonds_9", "hearts_4"]},
-]
 const SETTINGS_PATH := "user://settings.cfg"
 const EMPTY_FIELD_TEXTURE := preload("res://sprites/cards/m_0.png")
 
@@ -81,7 +29,6 @@ const RANK_LABEL := {
 	14: "A",
 }
 const SUIT_SYMBOL := {"c": "♣", "d": "♦", "h": "♥", "s": "♠"}
-const PLAYER_NAMES := {"white": "БЕЛЫЕ", "black": "ЧЁРНЫЕ"}
 const PLAYER_COLORS := {
 	"white": Color(1.0, 0.94, 0.76),
 	"black": Color(0.68, 0.80, 0.96),
@@ -99,39 +46,8 @@ const PIECE_NAMES := {
 	"black_castle": "Чёрная пушка",
 }
 const NICKNAME_FORBIDDEN := ",~/'\"\\:<>|?*"
-const TAROT_CHOICES := [
-	"tarot_fool", "tarot_magician", "tarot_high_priestess", "tarot_empress",
-	"tarot_emperor", "tarot_hierophant", "tarot_lovers", "tarot_chariot",
-	"tarot_justice", "tarot_hermit", "tarot_wheel", "tarot_strength",
-	"tarot_hanged_man", "tarot_death", "tarot_temperance", "tarot_devil",
-	"tarot_tower", "tarot_star", "tarot_moon", "tarot_sun",
-	"tarot_judgement", "tarot_world",
-]
-const TAROT_DESCRIPTIONS := {
-	"tarot_fool": "The Fool: игрок с самой сильной покерной комбинацией проигрывает. Эффект применяется сразу, но итог меняется при подсчёте очков.",
-	"tarot_magician": "The Magician: стрит и флеш собираются из 4 карт вместо 5. Это также касается стрит-флеша и роял-флеша.",
-	"tarot_high_priestess": "The High Priestess: карты на поле сбрасываются, поле заново заполняется из колоды и сброса. Руки, общие карты и фигуры остаются на местах.",
-	"tarot_empress": "The Empress: начинается партия в крестики-нолики. Применивший играет за X и ходит первым, результат мини-игры решает исход всей игры.",
-	"tarot_emperor": "The Emperor: случайно выбирается победитель, игра сразу заканчивается.",
-	"tarot_hierophant": "The Hierophant: полный возврат к началу партии — поле, руки, общие карты, колода, сброс, таро, позиции фигур и все изменения.",
-	"tarot_lovers": "The Lovers: игроки меняются руками.",
-	"tarot_chariot": "The Chariot: король перемещается на любую свободную клетку по выбору игрока.",
-	"tarot_justice": "Justice: флеш, стрит-флеш и роял-флеш считаются по цвету (красные/чёрные), а не по одной масти.",
-	"tarot_hermit": "The Hermit: в стрите разрешён пропуск одной карты. Если вариантов несколько, выбирается старший стрит.",
-	"tarot_wheel": "Wheel of Fortune: обмен одной карты из своей руки на обычную карту с игрового поля.",
-	"tarot_strength": "Strength: номинал выбранной карты повышается на 1. Туз становится двойкой. Можно выбрать карту на поле, в своей руке или слева.",
-	"tarot_hanged_man": "The Hanged Man: номинал выбранной карты понижается на 1. Двойка становится тузом.",
-	"tarot_death": "Death: вражеский король получает 1 единицу урона.",
-	"tarot_temperance": "Temperance: свой король получает 1 единицу здоровья, даже сверх максимума.",
-	"tarot_devil": "The Devil: создать любую карту (масть и номинал) в свободной общей ячейке.",
-	"tarot_tower": "The Tower: создать стенку длиной до 2 клеток. Обычные ходы через неё блокируются, конь стенки игнорирует.",
-	"tarot_star": "The Star: сменить масть выбранной общей карты на буби.",
-	"tarot_moon": "The Moon: сменить масть выбранной общей карты на крести.",
-	"tarot_sun": "The Sun: сменить масть выбранной общей карты на червы.",
-	"tarot_judgement": "Judgement: мгновенная победа игрока, применившего карту.",
-	"tarot_world": "The World: сменить масть выбранной общей карты на пики.",
-}
-const CASTLE_DIRECTION_ORDER := ["ne", "se", "sw", "nw"]
+
+
 const CASTLE_DIRECTION_CELLS := {
 	"ne": Vector2i(1, -1),
 	"se": Vector2i(1, 1),
@@ -170,24 +86,12 @@ const AURA_COLOR := Color(0.30, 0.72, 1.0, 1.0)
 const SPECIAL_ELIMINATE_COLOR := Color(1.0, 0.28, 0.22, 0.32)
 const SPECIAL_PROTECT_COLOR := Color(0.26, 0.68, 1.0, 0.30)
 const HEART_COLOR := Color(1.0, 0.22, 0.24)
-const PIECE_SHADER_CODE := """
-shader_type canvas_item;
 
-void fragment() {
-	vec4 color = texture(TEXTURE, UV);
-	if (color.r > 0.93 && color.g > 0.93 && color.b > 0.93) {
-		discard;
-	}
-	COLOR = color;
-}
-"""
 
 const BOARD_RECT := Rect2(332.0, 104.0, 360.0, 360.0)
 
-const SLOT_SIZE := 60.0
 const SLOT_X := 38.0
 const SLOT_Y := 132.0
-const SLOT_GAP := 6.0
 
 const HAND_SIZE := 60.0
 const HAND_TOP_Y := 16.0
@@ -358,10 +262,7 @@ var ui_layer: Control
 var rules_layer: Control
 var overlay_layer: Control
 
-var pending_move_animations: Array = []
-var move_animations: Array = []
-var animated_piece_ids: Dictionary = {}
-var turn_sound_player: AudioStreamPlayer
+var move_effects: MoveEffects
 
 var turn_label: Label
 var table_label: Label
@@ -401,6 +302,7 @@ func _ready() -> void:
 			server_url = argument.substr("--server=".length())
 			server_mode = "custom"
 	_build_static_ui()
+	move_effects = MoveEffects.new(self)
 	_clear_game_view()
 	_render()
 	_center_window()
@@ -421,123 +323,7 @@ func _center_window() -> void:
 func _process(delta: float) -> void:
 	_poll_network()
 	_poll_replay_socket()
-	_update_move_animations(delta)
-
-
-func _ensure_turn_sound() -> void:
-	if turn_sound_player != null:
-		return
-	turn_sound_player = AudioStreamPlayer.new()
-	turn_sound_player.stream = _make_turn_sound()
-	turn_sound_player.volume_db = -10.0
-	add_child(turn_sound_player)
-
-
-func _make_turn_sound() -> AudioStreamWAV:
-	var rate := 22050
-	var duration := 0.13
-	var count := int(rate * duration)
-	var data := PackedByteArray()
-	data.resize(count * 2)
-	for i in range(count):
-		var t := float(i) / float(rate)
-		var envelope := exp(-t * 38.0)
-		var tone := sin(TAU * 150.0 * t) * 0.70 + sin(TAU * 300.0 * t) * 0.20
-		var noise := (randf() * 2.0 - 1.0) * 0.12 * exp(-t * 90.0)
-		var sample := int(clamp((tone + noise) * envelope, -1.0, 1.0) * 32767.0)
-		data.encode_s16(i * 2, sample)
-	var stream := AudioStreamWAV.new()
-	stream.format = AudioStreamWAV.FORMAT_16_BITS
-	stream.mix_rate = rate
-	stream.stereo = false
-	stream.data = data
-	return stream
-
-
-func _play_turn_sound() -> void:
-	if DisplayServer.get_name() == "headless":
-		return
-	_ensure_turn_sound()
-	if turn_sound_player != null:
-		turn_sound_player.play()
-
-
-func _start_pending_move_animations() -> void:
-	if pending_move_animations.is_empty():
-		return
-	var entries := pending_move_animations
-	pending_move_animations = []
-	_cancel_move_animations()
-	for entry in entries:
-		var piece_id := String(entry.get("piece_id", ""))
-		if piece_id.is_empty() or not pieces.has(piece_id):
-			continue
-		var from_cell: Vector2i = entry["from"]
-		var to_cell: Vector2i = entry["to"]
-		var is_cannon := piece_id.ends_with("_castle")
-		var piece_size := Vector2(38, 38) if is_cannon else Vector2(30, 47)
-		var from_position := _board_cell_center(from_cell) - piece_size * 0.5 + Vector2(0, -2)
-		var to_position := _board_cell_center(to_cell) - piece_size * 0.5 + Vector2(0, -2)
-
-		var sprite := TextureRect.new()
-		sprite.texture = PIECE_TEXTURES.get(piece_id)
-		sprite.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		sprite.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		sprite.material = piece_material
-		sprite.position = from_position
-		sprite.size = piece_size
-		sprite.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		if is_cannon and match_cannon_range == 2:
-			var direction_key := String(castle_directions.get(piece_id, "ne"))
-			var direction := _display_direction_vector(direction_key)
-			sprite.pivot_offset = piece_size * 0.5
-			sprite.rotation = atan2(direction.y, direction.x) + PI / 4.0
-		animation_layer.add_child(sprite)
-		animated_piece_ids[piece_id] = true
-		move_animations.append({
-			"piece_id": piece_id,
-			"sprite": sprite,
-			"from": from_position,
-			"to": to_position,
-			"elapsed": 0.0,
-			"duration": 0.16,
-		})
-
-
-func _update_move_animations(delta: float) -> void:
-	if move_animations.is_empty():
-		return
-	var finished: Array = []
-	for animation in move_animations:
-		animation["elapsed"] = float(animation["elapsed"]) + delta
-		var duration := maxf(0.01, float(animation["duration"]))
-		var progress := clampf(float(animation["elapsed"]) / duration, 0.0, 1.0)
-		var eased := 1.0 - pow(1.0 - progress, 2.0)
-		var sprite = animation["sprite"]
-		if is_instance_valid(sprite):
-			var from_pos: Vector2 = animation["from"]
-			var to_pos: Vector2 = animation["to"]
-			sprite.position = from_pos.lerp(to_pos, eased)
-		if progress >= 1.0:
-			finished.append(animation)
-	for animation in finished:
-		var sprite = animation["sprite"]
-		if is_instance_valid(sprite):
-			sprite.queue_free()
-		var piece_id := String(animation["piece_id"])
-		animated_piece_ids.erase(piece_id)
-		move_animations.erase(animation)
-	if not finished.is_empty():
-		_render_pieces()
-
-
-func _cancel_move_animations() -> void:
-	for animation in move_animations:
-		var sprite = animation.get("sprite")
-		if is_instance_valid(sprite):
-			sprite.queue_free()
-	move_animations.clear()
-	animated_piece_ids.clear()
+	move_effects.update(delta)
 
 
 func _input(event: InputEvent) -> void:
@@ -557,7 +343,7 @@ func _input(event: InputEvent) -> void:
 
 func _build_static_ui() -> void:
 	var piece_shader := Shader.new()
-	piece_shader.code = PIECE_SHADER_CODE
+	piece_shader.code = ClientData.PIECE_SHADER_CODE
 	piece_material = ShaderMaterial.new()
 	piece_material.shader = piece_shader
 
@@ -1639,7 +1425,7 @@ func _apply_server_state(state: Dictionary) -> void:
 	var result_value = state.get("result")
 	result = result_value if result_value is Dictionary else {}
 
-	pending_move_animations = []
+	move_effects.pending_move_animations = []
 	if (
 		not replay_mode
 		and network_state == "playing"
@@ -1658,8 +1444,7 @@ func _apply_server_state(state: Dictionary) -> void:
 						"to": new_cell,
 					})
 		if moved.size() == 1:
-			pending_move_animations = moved
-			animated_piece_ids[String(moved[0]["piece_id"])] = true
+			move_effects.queue_moves(moved)
 
 	if (
 		not replay_mode
@@ -1669,7 +1454,7 @@ func _apply_server_state(state: Dictionary) -> void:
 		and current_player == my_side
 		and not game_over
 	):
-		_play_turn_sound()
+		move_effects.play_turn_sound()
 
 	selected_piece_id = ""
 	special_mode = ""
@@ -1702,8 +1487,8 @@ func _texture_for_card(card_id: String) -> Texture2D:
 
 
 func _clear_game_view() -> void:
-	_cancel_move_animations()
-	pending_move_animations.clear()
+	move_effects.cancel()
+	move_effects.pending_move_animations.clear()
 	board_size = 5
 	my_nickname = ""
 	opponent_nickname = ""
@@ -2673,7 +2458,7 @@ func _render() -> void:
 	_render_overlay()
 	_update_status()
 	_update_front_controls()
-	_start_pending_move_animations()
+	move_effects.start_pending()
 
 
 func _empress_active() -> bool:
@@ -3182,7 +2967,7 @@ func _render_pieces() -> void:
 		return
 
 	for piece_id in pieces.keys():
-		if animated_piece_ids.has(String(piece_id)):
+		if move_effects.is_piece_animating(String(piece_id)):
 			continue
 		var is_cannon := String(piece_id).ends_with("_castle")
 		var cell: Vector2i = pieces[piece_id]
@@ -3481,7 +3266,7 @@ func _draw_version_history() -> void:
 	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	text.add_theme_font_size_override("normal_font_size", 13)
 	text.add_theme_color_override("default_color", TEXT_MAIN)
-	text.text = VERSION_HISTORY_TEXT
+	text.text = ClientData.VERSION_HISTORY_TEXT
 	panel.add_child(text)
 	var back := _make_button(panel, "НАЗАД", Vector2(190, 376), Vector2(180, 36))
 	back.pressed.connect(_close_version_history)
@@ -3522,7 +3307,7 @@ func _draw_combinations() -> void:
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	list.add_theme_constant_override("separation", 2)
 	scroll.add_child(list)
-	for entry in COMBINATION_EXAMPLES:
+	for entry in ClientData.COMBINATION_EXAMPLES:
 		var row := HBoxContainer.new()
 		row.custom_minimum_size = Vector2(0, 92)
 		row.add_theme_constant_override("separation", 8)
@@ -4449,15 +4234,7 @@ func _draw_create_match_overlay() -> void:
 
 
 func _style_choice_buttons(buttons: Dictionary, selected) -> void:
-	for key in buttons:
-		var button: Button = buttons[key]
-		if key == selected:
-			button.add_theme_stylebox_override("normal", _style_box(Color(0.10, 0.26, 0.16, 0.98), GOLD, 2, 8))
-			button.add_theme_stylebox_override("hover", _style_box(Color(0.15, 0.34, 0.21, 0.99), GOLD, 2, 8))
-			button.add_theme_color_override("font_color", GOLD)
-			button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.78))
-		else:
-			button.add_theme_stylebox_override("normal", _style_box(Color(0.035, 0.09, 0.06, 0.92), Color(0.45, 0.40, 0.25, 0.65), 1, 8))
+	UiFactory.style_choice_buttons(buttons, selected, GOLD)
 
 
 func _draw_debug_tarot_overlay() -> void:
@@ -4469,8 +4246,8 @@ func _draw_debug_tarot_overlay() -> void:
 
 	_label(panel, "ЗАМЕНИТЬ НА ТАРО: выберите карту, затем любую клетку поля.", Vector2(10, 2), Vector2(724, 18), 10, Color(0.88, 0.80, 1.0), HORIZONTAL_ALIGNMENT_CENTER)
 	debug_tarot_buttons = {}
-	for i in range(TAROT_CHOICES.size()):
-		var tarot_id := String(TAROT_CHOICES[i])
+	for i in range(ClientData.TAROT_CHOICES.size()):
+		var tarot_id := String(ClientData.TAROT_CHOICES[i])
 		var col := i % 6
 		var row := int(i / 6.0)
 		var button := _make_button(panel, _tarot_label(tarot_id), Vector2(6 + col * 122, 24 + row * 19), Vector2(116, 17))
@@ -4933,67 +4710,19 @@ func _add_replay_option(option: OptionButton, all_text: String, values: Array, s
 
 
 func _replay_years() -> Array:
-	var values := {}
-	for item in replay_items:
-		var started := String(item.get("started_at", ""))
-		if started.length() >= 4:
-			values[started.substr(0, 4)] = true
-	var list := values.keys()
-	list.sort()
-	list.reverse()
-	return list
+	return ReplayFilters.years(replay_items)
 
 
 func _replay_months() -> Array:
-	var values := {}
-	for item in replay_items:
-		var started := String(item.get("started_at", ""))
-		if started.length() >= 7 and (replay_year.is_empty() or started.substr(0, 4) == replay_year):
-			values[started.substr(5, 2)] = true
-	var list := values.keys()
-	list.sort()
-	list.reverse()
-	return list
+	return ReplayFilters.months(replay_items, replay_year)
 
 
 func _replay_days() -> Array:
-	var values := {}
-	for item in replay_items:
-		var started := String(item.get("started_at", ""))
-		if started.length() < 10:
-			continue
-		if not replay_year.is_empty() and started.substr(0, 4) != replay_year:
-			continue
-		if not replay_month.is_empty() and started.substr(5, 2) != replay_month:
-			continue
-		values[started.substr(8, 2)] = true
-	var list := values.keys()
-	list.sort()
-	list.reverse()
-	return list
+	return ReplayFilters.days(replay_items, replay_year, replay_month)
 
 
 func _filtered_replays() -> Array:
-	var result: Array = []
-	var needle := replay_search.strip_edges().to_lower()
-	for item in replay_items:
-		var started := String(item.get("started_at", ""))
-		if not replay_year.is_empty() and started.substr(0, 4) != replay_year:
-			continue
-		if not replay_month.is_empty() and started.substr(5, 2) != replay_month:
-			continue
-		if not replay_day.is_empty() and started.substr(8, 2) != replay_day:
-			continue
-		if not needle.is_empty():
-			var white := String(item.get("white", "")).to_lower()
-			var black := String(item.get("black", "")).to_lower()
-			if needle not in white and needle not in black:
-				continue
-		result.append(item)
-	result.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		return String(a.get("started_at", "")) > String(b.get("started_at", ""))
-	)
-	return result
+	return ReplayFilters.filter(replay_items, replay_year, replay_month, replay_day, replay_search)
 
 
 func _on_replay_search_changed(text: String) -> void:
@@ -5138,7 +4867,7 @@ func _draw_tarot_help() -> void:
 
 	var title := _tarot_label(tarot_help_id).to_upper()
 	_label(panel, title, Vector2(0, 16), Vector2(520, 32), 22, Color(0.90, 0.78, 1.0), HORIZONTAL_ALIGNMENT_CENTER)
-	var description := String(TAROT_DESCRIPTIONS.get(tarot_help_id, "Описание пока отсутствует."))
+	var description := String(ClientData.TAROT_DESCRIPTIONS.get(tarot_help_id, "Описание пока отсутствует."))
 	var text := RichTextLabel.new()
 	text.position = Vector2(28, 64)
 	text.size = Vector2(464, 130)
@@ -5665,34 +5394,11 @@ func _card_label(card: Dictionary) -> String:
 
 
 func _make_invisible_button(parent: Control, button_size: Vector2) -> Button:
-	var button := Button.new()
-	button.flat = true
-	button.focus_mode = Control.FOCUS_NONE
-	button.position = Vector2.ZERO
-	button.size = button_size
-	button.mouse_filter = Control.MOUSE_FILTER_STOP
-	parent.add_child(button)
-	return button
+	return UiFactory.make_invisible_button(parent, button_size)
 
 
 func _make_button(parent: Control, text: String, position: Vector2, button_size: Vector2) -> Button:
-	var button := Button.new()
-	button.text = text
-	button.position = position
-	button.size = button_size
-	button.focus_mode = Control.FOCUS_NONE
-	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	button.add_theme_font_size_override("font_size", 13)
-	button.add_theme_color_override("font_color", Color(0.97, 0.93, 0.78))
-	button.add_theme_color_override("font_hover_color", Color(1.0, 0.98, 0.86))
-	button.add_theme_color_override("font_pressed_color", Color(0.82, 0.78, 0.62))
-	button.add_theme_color_override("font_disabled_color", Color(0.52, 0.56, 0.50, 0.65))
-	button.add_theme_stylebox_override("normal", _style_box(Color(0.055, 0.15, 0.095, 0.96), Color(0.66, 0.56, 0.30, 0.85), 1, 7))
-	button.add_theme_stylebox_override("hover", _style_box(Color(0.085, 0.22, 0.14, 0.98), Color(0.92, 0.78, 0.40, 0.95), 1, 7))
-	button.add_theme_stylebox_override("pressed", _style_box(Color(0.04, 0.11, 0.072, 0.98), Color(0.80, 0.68, 0.34, 0.95), 1, 7))
-	button.add_theme_stylebox_override("disabled", _style_box(Color(0.04, 0.08, 0.06, 0.72), Color(0.35, 0.32, 0.22, 0.55), 1, 7))
-	parent.add_child(button)
-	return button
+	return UiFactory.make_button(parent, text, position, button_size)
 
 
 func _label(
@@ -5704,47 +5410,16 @@ func _label(
 	color: Color,
 	alignment := HORIZONTAL_ALIGNMENT_LEFT
 ) -> Label:
-	var label := Label.new()
-	label.text = text
-	label.position = position
-	label.size = label_size
-	label.horizontal_alignment = alignment
-	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	label.add_theme_color_override("font_color", color)
-	label.add_theme_font_size_override("font_size", font_size)
-	label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.72))
-	label.add_theme_constant_override("shadow_offset_x", 1)
-	label.add_theme_constant_override("shadow_offset_y", 2)
-	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	parent.add_child(label)
-	return label
+	return UiFactory.label(parent, text, position, label_size, font_size, color, alignment)
 
 
 func _style_box(bg: Color, border: Color, border_width: int, radius: int) -> StyleBoxFlat:
-	var box := StyleBoxFlat.new()
-	box.bg_color = bg
-	box.border_color = border
-	box.border_width_left = border_width
-	box.border_width_top = border_width
-	box.border_width_right = border_width
-	box.border_width_bottom = border_width
-	box.corner_radius_top_left = radius
-	box.corner_radius_top_right = radius
-	box.corner_radius_bottom_left = radius
-	box.corner_radius_bottom_right = radius
-	return box
+	return UiFactory.style_box(bg, border, border_width, radius)
 
 
 func _input_style_box(bg: Color, border: Color, border_width: int, radius: int) -> StyleBoxFlat:
-	var box := _style_box(bg, border, border_width, radius)
-	box.content_margin_left = 9
-	box.content_margin_right = 9
-	box.content_margin_top = 2
-	box.content_margin_bottom = 2
-	return box
+	return UiFactory.input_style_box(bg, border, border_width, radius)
 
 
 func _clear(layer: Node) -> void:
-	for child in layer.get_children():
-		layer.remove_child(child)
-		child.queue_free()
+	UiFactory.clear(layer)
