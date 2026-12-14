@@ -48,11 +48,22 @@ func _build() -> void:
 			var item = app.leaderboard_players[i]
 			if not (item is Dictionary):
 				continue
+			var wins := int(item.get("wins", 0))
+			var draws := int(item.get("draws", 0))
+			var losses := int(item.get("losses", 0))
+			var total := wins + draws + losses
+			var winrate := float(item.get("winrate", 0.0))
+			if total == 0:
+				winrate = 0.0
 			lines.append(
-				"%d. %s — %d" % [
+				"%d. %s — %d · %.1f%% (%d/%d/%d)" % [
 					i + 1,
 					String(item.get("username", "")),
 					int(item.get("rating", 1200)),
+					winrate,
+					wins,
+					draws,
+					losses,
 				]
 			)
 		text.text = "\n".join(PackedStringArray(lines))

@@ -116,7 +116,7 @@ func _save_create_choices() -> void:
 
 
 func _apply_create_preset(mode: String) -> void:
-	if mode != "standard" and mode != "advanced" and mode != "fun":
+	if mode != "standard" and mode != "fun":
 		return
 	app.settings_store.damage_mode = "action"
 	app.settings_store.tarot_enabled = true
@@ -130,19 +130,10 @@ func _apply_create_preset(mode: String) -> void:
 	if mode == "standard":
 		app.settings_store.board_size_choice = 5
 		app.settings_store.community_slots_choice = 5
-		app.settings_store.refill_mode = "after_three"
-		app.settings_store.refill_delay_choice = 1
-		app.settings_store.king_hp_choice = 2
-		app.settings_store.tarot_probabilities = [30, 10, 3, 0, 0]
-		app.settings_store.tarot_refill_probabilities = [30, 10, 3, 0, 0]
-	elif mode == "advanced":
-		app.settings_store.board_size_choice = 6
-		app.settings_store.community_slots_choice = 6
 		app.settings_store.refill_mode = "immediate"
-		app.settings_store.refill_delay_choice = 3
+		app.settings_store.refill_delay_choice = 4
 		app.settings_store.king_hp_choice = 2
-		app.settings_store.tarot_probabilities = [70, 20, 6, 3, 1]
-		app.settings_store.tarot_refill_probabilities = [70, 20, 6, 3, 1]
+		app.settings_store.set_preset_probabilities([37, 10, 3, 0, 0])
 	else:
 		app.settings_store.board_size_choice = 5
 		app.settings_store.community_slots_choice = 5
@@ -152,8 +143,7 @@ func _apply_create_preset(mode: String) -> void:
 		app.settings_store.castle_hp_choice = 2
 		app.settings_store.tarot_spawn_mode = "per_cell"
 		app.settings_store.tarot_cell_probability = 23
-		app.settings_store.tarot_probabilities = [30, 19, 16, 8, 1]
-		app.settings_store.tarot_refill_probabilities = [30, 19, 16, 8, 1]
+		app.settings_store.set_preset_probabilities([30, 19, 16, 8, 1])
 	_save_create_choices()
 	app.settings_store.save_game()
 	app._render()
@@ -176,26 +166,14 @@ func _current_create_preset() -> String:
 		and app.settings_store.tarot_spawn_mode == "count"
 		and app.settings_store.board_size_choice == 5
 		and app.settings_store.cannon_range_choice == 2
-		and app.settings_store.refill_mode == "after_three"
+		and app.settings_store.refill_mode == "immediate"
+		and app.settings_store.refill_delay_choice == 4
 		and app.settings_store.king_hp_choice == 2
 		and app.settings_store.community_slots_choice == 5
-		and _probs_match(app.settings_store.tarot_probabilities, [30, 10, 3, 0, 0])
-		and _probs_match(app.settings_store.tarot_refill_probabilities, [30, 10, 3, 0, 0])
+		and _probs_match(app.settings_store.tarot_probabilities, [37, 10, 3, 0, 0])
+		and _probs_match(app.settings_store.tarot_refill_probabilities, [37, 10, 3, 0, 0])
 	):
 		return "standard"
-	if (
-		app.settings_store.castle_hp_choice == -1
-		and app.settings_store.tarot_spawn_mode == "count"
-		and app.settings_store.board_size_choice == 6
-		and app.settings_store.cannon_range_choice == 2
-		and app.settings_store.refill_mode == "immediate"
-		and app.settings_store.refill_delay_choice == 3
-		and app.settings_store.king_hp_choice == 2
-		and app.settings_store.community_slots_choice == 6
-		and _probs_match(app.settings_store.tarot_probabilities, [70, 20, 6, 3, 1])
-		and _probs_match(app.settings_store.tarot_refill_probabilities, [70, 20, 6, 3, 1])
-	):
-		return "advanced"
 	if (
 		app.settings_store.castle_hp_choice == 2
 		and app.settings_store.tarot_spawn_mode == "per_cell"
@@ -269,15 +247,11 @@ func _draw_create_match_overlay() -> void:
 	standard_button.add_theme_font_size_override("font_size", 11)
 	standard_button.pressed.connect(_apply_create_preset.bind("standard"))
 	preset_buttons["standard"] = standard_button
-	var advanced_button := _make_button(panel, "ПРОДВИНУТАЯ", Vector2(254, 52), Vector2(220, 32))
-	advanced_button.add_theme_font_size_override("font_size", 11)
-	advanced_button.pressed.connect(_apply_create_preset.bind("advanced"))
-	preset_buttons["advanced"] = advanced_button
-	var fun_button := _make_button(panel, "БЕЗУДЕРЖНОЕ ВЕСЕЛЬЕ", Vector2(484, 52), Vector2(220, 32))
+	var fun_button := _make_button(panel, "БЕЗУДЕРЖНОЕ ВЕСЕЛЬЕ", Vector2(254, 52), Vector2(220, 32))
 	fun_button.add_theme_font_size_override("font_size", 9)
 	fun_button.pressed.connect(_apply_create_preset.bind("fun"))
 	preset_buttons["fun"] = fun_button
-	var manual_button := _make_button(panel, "НАСТРОИТЬ ВРУЧНУЮ", Vector2(714, 52), Vector2(220, 32))
+	var manual_button := _make_button(panel, "НАСТРОИТЬ ВРУЧНУЮ", Vector2(484, 52), Vector2(220, 32))
 	manual_button.add_theme_font_size_override("font_size", 9)
 	manual_button.pressed.connect(_toggle_manual_settings)
 	preset_buttons["manual"] = manual_button
@@ -450,8 +424,6 @@ func _draw_create_match_overlay() -> void:
 		var preset_title := "Вручную"
 		if active_preset == "standard":
 			preset_title = "Стандарт"
-		elif active_preset == "advanced":
-			preset_title = "Продвинутая"
 		_label(panel, "РЕЖИМ: " + preset_title.to_upper(), Vector2(24, 100), Vector2(932, 24), 16, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
 		var summary := _create_summary_text()
 		var summary_label := _label(panel, summary, Vector2(60, 134), Vector2(860, 40), 11, TEXT_MAIN, HORIZONTAL_ALIGNMENT_CENTER)

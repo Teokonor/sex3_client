@@ -7,7 +7,7 @@ const LOCAL_SERVER_URL := "ws://127.0.0.1:3322/ws"
 const GLOBAL_SERVER_URL := "ws://176.53.245.145:3322/ws"
 # Формат: 0.x.y. Второе число меняется при изменениях сервера,
 # третье — при изменениях только клиента.
-const CLIENT_VERSION := "0.7.0"
+const CLIENT_VERSION := "0.8.0"
 
 
 const SETTINGS_PATH := "user://settings.cfg"
@@ -21,6 +21,8 @@ const TAROT_PROBABILITY_SCREEN := preload("res://scenes/screens/tarot_probabilit
 const REPLAY_BROWSER_SCREEN := preload("res://scenes/screens/replay_browser_screen.tscn")
 const REPLAY_RULES_SCREEN := preload("res://scenes/screens/replay_rules_screen.tscn")
 const REPLAY_CONTROLS_SCREEN := preload("res://scenes/screens/replay_controls_screen.tscn")
+const STRENGTH_CHOICE_SCREEN := preload("res://scenes/screens/strength_choice_screen.tscn")
+const SUN_SUIT_SCREEN := preload("res://scenes/screens/sun_suit_screen.tscn")
 
 const EXIT_CONFIRM_OVERLAY := preload("res://scenes/overlays/exit_confirm.tscn")
 const VERSION_HISTORY_OVERLAY := preload("res://scenes/overlays/version_history.tscn")
@@ -567,6 +569,8 @@ func _apply_server_state(state: Dictionary) -> void:
 	var new_effect := String(new_pending.get("effect", ""))
 	if new_effect != old_effect:
 		match_state.tarot_wheel_index = -1
+		match_state.tarot_strength_delta = 0
+		match_state.tarot_sun_suit = ""
 		tarot_devil_suit = ""
 		tarot_devil_rank = 0
 		tarot_tower_point = Vector2i(-1, -1)
@@ -787,6 +791,8 @@ func _clear_game_view() -> void:
 	match_state.clock_move_counts = {"white": 0, "black": 0}
 	match_state.tarot_pending = {}
 	match_state.tarot_wheel_index = -1
+	match_state.tarot_strength_delta = 0
+	match_state.tarot_sun_suit = ""
 	tarot_devil_suit = ""
 	tarot_devil_rank = 0
 	tarot_tower_point = Vector2i(-1, -1)
@@ -907,10 +913,17 @@ func _on_slot_pressed(index: int) -> void:
 		if not match_state._is_tarot_slot_target(index):
 			return
 		var effect := match_state._tarot_effect()
-		if effect in ["star", "moon", "sun", "world"]:
-			_send_tarot_choice({"slot": index})
-		elif effect in ["strength", "hanged_man"]:
-			_send_tarot_choice({"target": "community", "slot": index})
+		if effect == "sun":
+			_send_tarot_choice({
+				"slot": index,
+				"suit": match_state.tarot_sun_suit,
+			})
+		elif effect == "strength":
+			_send_tarot_choice({
+				"target": "community",
+				"slot": index,
+				"delta": match_state.tarot_strength_delta,
+			})
 		return
 
 	if not match_state._can_interact() or match_state.special_mode.is_empty():
@@ -1259,8 +1272,12 @@ func _handle_tarot_board_cell(cell: Vector2i) -> void:
 	var effect := match_state._tarot_effect()
 	if effect == "chariot":
 		_send_tarot_choice({"cell": [cell.x, cell.y]})
-	elif effect in ["strength", "hanged_man"]:
-		_send_tarot_choice({"target": "board", "cell": [cell.x, cell.y]})
+	elif effect == "strength":
+		_send_tarot_choice({
+			"target": "board",
+			"cell": [cell.x, cell.y],
+			"delta": match_state.tarot_strength_delta,
+		})
 	elif effect == "wheel" and match_state.tarot_wheel_index >= 0:
 		_send_tarot_choice({
 			"index": match_state.tarot_wheel_index,
@@ -1383,6 +1400,14 @@ func _render_overlay() -> void:
 
 	if debug_tarot_mode:
 		_show_overlay(DEBUG_TAROT_SCREEN)
+		return
+
+	if not match_state.tarot_pending.is_empty() and match_state._tarot_effect() == "strength" and match_state.tarot_strength_delta == 0:
+		_show_overlay(STRENGTH_CHOICE_SCREEN)
+		return
+
+	if not match_state.tarot_pending.is_empty() and match_state._tarot_effect() == "sun" and match_state.tarot_sun_suit.is_empty():
+		_show_overlay(SUN_SUIT_SCREEN)
 		return
 
 	if not match_state.tarot_pending.is_empty() and match_state._tarot_effect() == "devil":
@@ -1538,6 +1563,20 @@ func _tarot_label(tarot_id: String) -> String:
 
 func _on_debug_tarot_choice(tarot_id: String) -> void:
 	debug_tarot_choice = tarot_id
+	_render()
+
+
+func _on_strength_delta(delta: int) -> void:
+	if delta != 1 and delta != -1:
+		return
+	match_state.tarot_strength_delta = delta
+	_render()
+
+
+func _on_sun_suit(suit: String) -> void:
+	if suit not in ["c", "d", "h", "s"]:
+		return
+	match_state.tarot_sun_suit = suit
 	_render()
 
 

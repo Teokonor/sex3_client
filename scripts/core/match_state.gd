@@ -46,6 +46,8 @@ var current_player := ""
 var match_cannon_range := 2
 var tarot_pending: Dictionary = {}
 var tarot_wheel_index := -1
+var tarot_strength_delta := 0
+var tarot_sun_suit := ""
 var empress: Dictionary = {}
 var walls: Array = []
 var game_over := false
@@ -370,7 +372,9 @@ func _is_tarot_board_target(cell: Vector2i) -> bool:
 	var effect := _tarot_effect()
 	if effect == "chariot":
 		return not _is_occupied(cell)
-	if effect in ["strength", "hanged_man"]:
+	if effect == "strength":
+		if tarot_strength_delta == 0:
+			return false
 		var card = board[_cell_index(cell)]
 		return card != null and String(card.get("kind", "card")) == "card"
 	if effect == "wheel":
@@ -386,7 +390,13 @@ func _is_tarot_slot_target(index: int) -> bool:
 	if not _can_choose_tarot():
 		return false
 	var effect := _tarot_effect()
-	if effect not in ["star", "moon", "sun", "world", "strength", "hanged_man"]:
+	if effect == "strength":
+		if tarot_strength_delta == 0:
+			return false
+	elif effect == "sun":
+		if tarot_sun_suit.is_empty():
+			return false
+	else:
 		return false
 	if index < 0 or index >= community.size():
 		return false

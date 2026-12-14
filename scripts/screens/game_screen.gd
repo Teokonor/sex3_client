@@ -1244,14 +1244,16 @@ func _tarot_pending_hint() -> String:
 		"chariot":
 			return "Таро: выберите свободную клетку."
 		"strength":
-			return "Таро: выберите карту на поле или слева, номинал +1."
-		"hanged_man":
-			return "Таро: выберите карту на поле или слева, номинал −1."
+			if app.match_state.tarot_strength_delta == 0:
+				return "Таро: выберите повышение или понижение номинала."
+			return "Таро: выберите карту на поле или слева."
 		"wheel":
 			if tarot_wheel_index < 0:
 				return "Таро: выберите подсвеченную карту в руке."
 			return "Таро: выберите карту на поле."
-		"star", "moon", "sun", "world":
+		"sun":
+			if String(app.match_state.tarot_sun_suit).is_empty():
+				return "Таро: выберите новую масть."
 			return "Таро: выберите карту слева."
 		"devil":
 			return "Таро: выберите масть и номинал."

@@ -5,14 +5,14 @@ const SETTINGS_PATH := "user://settings.cfg"
 
 var game_settings := {"refill_mode": "immediate"}
 var refill_mode := "immediate"
-var refill_delay_choice := 1
+var refill_delay_choice := 4
 var damage_mode := "move"
 var board_size_choice := 5
 var community_slots_choice := 5
 var cannon_range_choice := 2
 var tarot_enabled := true
-var tarot_probabilities: Array[int] = [30, 10, 3, 0, 0]
-var tarot_refill_probabilities: Array[int] = [30, 10, 3, 0, 0]
+var tarot_probabilities: Array[int] = [37, 10, 3, 0, 0]
+var tarot_refill_probabilities: Array[int] = [37, 10, 3, 0, 0]
 var tarot_spawn_mode := "count"
 var tarot_cell_probability := 30
 var clock_start_minutes := 3
@@ -57,7 +57,7 @@ func load_game() -> void:
 		saved_eliminate = clamp(saved_eliminate, 0, 15)
 		var saved_protect := int(config.get_value("game", "protect_count", 8))
 		saved_protect = clamp(saved_protect, 0, 15)
-		var saved_probs = config.get_value("game", "tarot_probabilities", [30, 10, 3, 0, 0])
+		var saved_probs = config.get_value("game", "tarot_probabilities", [37, 10, 3, 0, 0])
 		var probs := normalize_prob_array(saved_probs)
 		var saved_refill_probs = config.get_value("game", "tarot_refill_probabilities", probs)
 		var refill_probs := normalize_prob_array(saved_refill_probs)
@@ -105,7 +105,7 @@ func load_game() -> void:
 	eliminate_count_choice = int(game_settings.get("eliminate_count", 8))
 	protect_count_choice = int(game_settings.get("protect_count", 8))
 	tarot_probabilities = normalize_prob_array(
-		game_settings.get("tarot_probabilities", [30, 10, 3, 0, 0])
+		game_settings.get("tarot_probabilities", [37, 10, 3, 0, 0])
 	)
 	tarot_refill_probabilities = normalize_prob_array(
 		game_settings.get("tarot_refill_probabilities", tarot_probabilities)
@@ -133,7 +133,7 @@ func save_game() -> void:
 
 
 func normalize_prob_array(raw) -> Array[int]:
-	var result: Array[int] = [30, 10, 3, 0, 0]
+	var result: Array[int] = [37, 10, 3, 0, 0]
 	if raw is Array and raw.size() == 5:
 		for i in range(5):
 			result[i] = clampi(int(raw[i]), 0, 100)
@@ -144,6 +144,11 @@ func normalize_prob_array(raw) -> Array[int]:
 			result[i] = mini(result[i], remaining)
 			remaining -= result[i]
 	return result
+
+
+func set_preset_probabilities(values: Array) -> void:
+	tarot_probabilities = normalize_prob_array(values)
+	tarot_refill_probabilities = normalize_prob_array(values)
 
 
 func update_game_settings() -> void:
