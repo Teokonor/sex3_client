@@ -96,9 +96,7 @@ func _build() -> void:
 		HORIZONTAL_ALIGNMENT_CENTER
 	)
 
-	var new_game := button(panel, "НОВАЯ ИГРА", Vector2(370, 330), Vector2(190, 38))
-	new_game.pressed.connect(app._on_new_game_pressed)
-	var lobby := button(panel, "В ЛОББИ", Vector2(100, 330), Vector2(190, 38))
+	var lobby := button(panel, "В ЛОББИ", Vector2(235, 330), Vector2(190, 38))
 	lobby.pressed.connect(app._enter_lobby)
 
 
@@ -167,10 +165,8 @@ func _build_opponent_left(panel: Panel, winner: String) -> void:
 		UiTheme.PLAYER_COLORS.get(app.match_state.opponent_side, UiTheme.TEXT_MAIN),
 		HORIZONTAL_ALIGNMENT_CENTER
 	)
-	var lobby := button(panel, "В ЛОББИ", Vector2(100, 330), Vector2(190, 38))
+	var lobby := button(panel, "В ЛОББИ", Vector2(235, 330), Vector2(190, 38))
 	lobby.pressed.connect(app._enter_lobby)
-	var new_game := button(panel, "НОВАЯ ИГРА", Vector2(370, 330), Vector2(190, 38))
-	new_game.pressed.connect(app._on_new_game_pressed)
 
 
 func _rating_change_text(value: int) -> String:

@@ -8,6 +8,12 @@ const GOLD := UiTheme.GOLD
 
 var overlay_layer: Control
 var refill_mode_buttons := {}
+var lunar_mode_buttons := {}
+var lunar_energy_slider: HSlider
+var lunar_energy_label: Label
+var hand_mode_buttons := {}
+var draw_choice_count_slider: HSlider
+var draw_choice_count_label: Label
 var refill_delay_slider: HSlider
 var refill_delay_label: Label
 var damage_mode_buttons := {}
@@ -72,7 +78,41 @@ func _style_box(
 
 func _toggle_manual_settings() -> void:
 	app.show_manual_settings = not app.show_manual_settings
+	if not app.show_manual_settings:
+		app.show_archive_settings = false
 	app._render()
+
+
+func _select_lunar_mode(mode: String) -> void:
+	if mode != "deck" and mode != "hand":
+		return
+	app.settings_store.lunar_cards_mode = mode
+	app.settings_store.save_game()
+	app._render()
+
+
+func _on_lunar_energy_changed(value: float) -> void:
+	var energy := clampi(int(value), 0, 20)
+	app.settings_store.lunar_energy = energy
+	if lunar_energy_label != null:
+		lunar_energy_label.text = str(energy)
+	app.settings_store.save_game()
+
+
+func _select_hand_mode(mode: String) -> void:
+	if mode != "holdem" and mode != "draw":
+		return
+	app.settings_store.hand_mode = mode
+	app.settings_store.save_game()
+	app._render()
+
+
+func _on_draw_choice_count_changed(value: float) -> void:
+	var count := clampi(int(value), 3, 6)
+	app.settings_store.draw_choice_count = count
+	if draw_choice_count_label != null:
+		draw_choice_count_label.text = str(count)
+	app.settings_store.save_game()
 
 
 func _probs_match(values: Array[int], expected: Array) -> bool:
@@ -113,6 +153,10 @@ func _save_create_choices() -> void:
 	app.settings_store.game_settings["protect_count"] = app.settings_store.protect_count_choice
 	app.settings_store.game_settings["king_hp"] = app.settings_store.king_hp_choice
 	app.settings_store.game_settings["castle_hp"] = app.settings_store.castle_hp_choice
+	app.settings_store.game_settings["lunar_cards_mode"] = app.settings_store.lunar_cards_mode
+	app.settings_store.game_settings["lunar_energy"] = app.settings_store.lunar_energy
+	app.settings_store.game_settings["hand_mode"] = app.settings_store.hand_mode
+	app.settings_store.game_settings["draw_choice_count"] = app.settings_store.draw_choice_count
 
 
 func _apply_create_preset(mode: String) -> void:
@@ -121,6 +165,10 @@ func _apply_create_preset(mode: String) -> void:
 	app.settings_store.damage_mode = "action"
 	app.settings_store.tarot_enabled = true
 	app.settings_store.castle_hp_choice = -1
+	app.settings_store.lunar_cards_mode = "deck"
+	app.settings_store.lunar_energy = 4
+	app.settings_store.hand_mode = "holdem"
+	app.settings_store.draw_choice_count = 4
 	app.settings_store.eliminate_count_choice = 8
 	app.settings_store.protect_count_choice = 8
 	app.settings_store.cannon_range_choice = 2
@@ -140,7 +188,6 @@ func _apply_create_preset(mode: String) -> void:
 		app.settings_store.refill_mode = "immediate"
 		app.settings_store.refill_delay_choice = 2
 		app.settings_store.king_hp_choice = 2
-		app.settings_store.castle_hp_choice = 2
 		app.settings_store.tarot_spawn_mode = "per_cell"
 		app.settings_store.tarot_cell_probability = 23
 		app.settings_store.set_preset_probabilities([30, 19, 16, 8, 1])
@@ -158,6 +205,8 @@ func _current_create_preset() -> String:
 		and app.settings_store.clock_start_minutes == 3
 		and app.settings_store.clock_increment == 10
 		and not app.settings_store.clock_control_enabled
+		and app.settings_store.lunar_cards_mode == "deck"
+		and app.settings_store.hand_mode == "holdem"
 	)
 	if not common_ok:
 		return ""
@@ -175,7 +224,7 @@ func _current_create_preset() -> String:
 	):
 		return "standard"
 	if (
-		app.settings_store.castle_hp_choice == 2
+		app.settings_store.castle_hp_choice == -1
 		and app.settings_store.tarot_spawn_mode == "per_cell"
 		and app.settings_store.tarot_cell_probability == 23
 		and app.settings_store.board_size_choice == 5
@@ -209,7 +258,13 @@ func _create_summary_text() -> String:
 	var timer := "%d+%d" % [app.settings_store.clock_start_minutes, app.settings_store.clock_increment]
 	if app.settings_store.clock_control_enabled:
 		timer += " + контроль на %d-м" % app.settings_store.clock_control_move
-	return "Поле %d×%d · пушка %d×%d · фигура %s HP · пушка %s HP · стол %d · %s · таро %s · таймер %s" % [
+	var lunar := "лунные в колоде"
+	if app.settings_store.lunar_cards_mode == "hand":
+		lunar = "лунные в руке (%d энергии)" % app.settings_store.lunar_energy
+	var hand := "холдем"
+	if app.settings_store.hand_mode == "draw":
+		hand = "дро (%d карт на выбор)" % app.settings_store.draw_choice_count
+	return "Поле %d×%d · пушка %d×%d · фигура %s HP · пушка %s HP · стол %d · %s · таро %s · %s · карты в руке: %s · таймер %s" % [
 		app.settings_store.board_size_choice,
 		app.settings_store.board_size_choice,
 		app.settings_store.cannon_range_choice,
@@ -219,6 +274,8 @@ func _create_summary_text() -> String:
 		app.settings_store.community_slots_choice,
 		refill,
 		probs,
+		lunar,
+		hand,
 		timer,
 	]
 
@@ -243,15 +300,15 @@ func _draw_create_match_overlay() -> void:
 	var active_preset := _current_create_preset()
 	var selected_preset := active_preset if not active_preset.is_empty() else "manual"
 	var preset_buttons: Dictionary = {}
-	var standard_button := _make_button(panel, "СТАНДАРТ", Vector2(24, 52), Vector2(220, 32))
+	var standard_button := _make_button(panel, "СТАНДАРТ", Vector2(136, 52), Vector2(220, 32))
 	standard_button.add_theme_font_size_override("font_size", 11)
 	standard_button.pressed.connect(_apply_create_preset.bind("standard"))
 	preset_buttons["standard"] = standard_button
-	var fun_button := _make_button(panel, "БЕЗУДЕРЖНОЕ ВЕСЕЛЬЕ", Vector2(254, 52), Vector2(220, 32))
+	var fun_button := _make_button(panel, "БЕЗУДЕРЖНОЕ ВЕСЕЛЬЕ", Vector2(380, 52), Vector2(220, 32))
 	fun_button.add_theme_font_size_override("font_size", 9)
 	fun_button.pressed.connect(_apply_create_preset.bind("fun"))
 	preset_buttons["fun"] = fun_button
-	var manual_button := _make_button(panel, "НАСТРОИТЬ ВРУЧНУЮ", Vector2(484, 52), Vector2(220, 32))
+	var manual_button := _make_button(panel, "НАСТРОИТЬ ВРУЧНУЮ", Vector2(624, 52), Vector2(220, 32))
 	manual_button.add_theme_font_size_override("font_size", 9)
 	manual_button.pressed.connect(_toggle_manual_settings)
 	preset_buttons["manual"] = manual_button
@@ -264,7 +321,7 @@ func _draw_create_match_overlay() -> void:
 	settings_root.visible = manual
 	panel.add_child(settings_root)
 
-	# Левая колонка.
+	# Левая колонка: восполнение клеток, лунные карты, таймер и вероятности таро.
 	_label(settings_root, "ВОСПОЛНЕНИЕ ПУСТЫХ КЛЕТОК", Vector2(24, 52), Vector2(450, 18), 12, TEXT_MAIN)
 	refill_mode_buttons = {}
 	var immediate_button := _make_button(settings_root, "ПОСЛЕ УХОДА", Vector2(24, 72), Vector2(220, 28))
@@ -301,129 +358,123 @@ func _draw_create_match_overlay() -> void:
 		refill_delay_label = null
 		_label(settings_root, "При третьей общей карте заполняются все пустые клетки без фигур и пушек.", Vector2(24, 104), Vector2(450, 16), 9, TEXT_DIM)
 
-	_label(settings_root, "НАНЕСЕНИЕ УРОНА", Vector2(24, 126), Vector2(450, 18), 12, TEXT_MAIN)
-	damage_mode_buttons = {}
-	var move_damage_button := _make_button(settings_root, "ВХОД В ЗОНУ", Vector2(24, 146), Vector2(144, 28))
-	move_damage_button.add_theme_font_size_override("font_size", 9)
-	move_damage_button.pressed.connect(app._select_damage_mode.bind("move"))
-	damage_mode_buttons["move"] = move_damage_button
-	var action_damage_button := _make_button(settings_root, "ДЕЙСТВИЕ С КАРТОЙ", Vector2(176, 146), Vector2(144, 28))
-	action_damage_button.add_theme_font_size_override("font_size", 9)
-	action_damage_button.pressed.connect(app._select_damage_mode.bind("action"))
-	damage_mode_buttons["action"] = action_damage_button
-	var both_damage_button := _make_button(settings_root, "ОБА ВАРИАНТА", Vector2(328, 146), Vector2(144, 28))
-	both_damage_button.add_theme_font_size_override("font_size", 9)
-	both_damage_button.pressed.connect(app._select_damage_mode.bind("both"))
-	damage_mode_buttons["both"] = both_damage_button
-	_style_choice_buttons(damage_mode_buttons, app.settings_store.damage_mode)
-	var damage_text := "Урон только при входе на клетку, защищённую чужой пушкой."
-	if app.settings_store.damage_mode == "action":
-		damage_text = "Урон только при действии с картой на защищённой клетке. Ходить можно свободно."
-	elif app.settings_store.damage_mode == "both":
-		damage_text = "Урон и при входе на защищённую клетку, и при действии с картой на ней."
-	_label(settings_root, damage_text, Vector2(24, 178), Vector2(450, 16), 9, TEXT_DIM)
+	_label(settings_root, "ЛУННЫЕ КАРТЫ", Vector2(24, 142), Vector2(450, 18), 12, TEXT_MAIN)
+	lunar_mode_buttons = {}
+	var lunar_deck_button := _make_button(settings_root, "В КОЛОДЕ", Vector2(24, 162), Vector2(220, 28))
+	lunar_deck_button.add_theme_font_size_override("font_size", 10)
+	lunar_deck_button.pressed.connect(_select_lunar_mode.bind("deck"))
+	lunar_mode_buttons["deck"] = lunar_deck_button
+	var lunar_hand_button := _make_button(settings_root, "В РУКЕ", Vector2(254, 162), Vector2(220, 28))
+	lunar_hand_button.add_theme_font_size_override("font_size", 10)
+	lunar_hand_button.pressed.connect(_select_lunar_mode.bind("hand"))
+	lunar_mode_buttons["hand"] = lunar_hand_button
+	_style_choice_buttons(lunar_mode_buttons, app.settings_store.lunar_cards_mode)
 
-	_label(settings_root, "КАРТЫ ТАРО", Vector2(24, 198), Vector2(450, 18), 12, TEXT_MAIN)
-	tarot_buttons = {}
-	var tarot_yes := _make_button(settings_root, "ИСПОЛЬЗОВАТЬ", Vector2(24, 218), Vector2(220, 28))
-	tarot_yes.add_theme_font_size_override("font_size", 10)
-	tarot_yes.pressed.connect(app._select_tarot.bind(true))
-	tarot_buttons[true] = tarot_yes
-	var tarot_no := _make_button(settings_root, "БЕЗ ТАРО", Vector2(254, 218), Vector2(220, 28))
-	tarot_no.add_theme_font_size_override("font_size", 10)
-	tarot_no.pressed.connect(app._select_tarot.bind(false))
-	tarot_buttons[false] = tarot_no
-	_style_choice_buttons(tarot_buttons, app.settings_store.tarot_enabled)
-	_label(settings_root, "Если выключено, таро не замешиваются и не появляются на поле.", Vector2(24, 250), Vector2(450, 16), 9, TEXT_DIM)
+	if app.settings_store.lunar_cards_mode == "deck":
+		_label(settings_root, "ОСОБЫЕ КАРТЫ В КОЛОДЕ", Vector2(24, 202), Vector2(450, 18), 12, TEXT_MAIN)
+		_label(settings_root, "ЛИКВИДАЦИИ", Vector2(24, 224), Vector2(120, 16), 10, TEXT_MAIN)
+		eliminate_count_buttons = {}
+		for value in range(16):
+			var button := _make_button(settings_root, str(value), Vector2(24 + value * 26, 242), Vector2(24, 24))
+			button.add_theme_font_size_override("font_size", 8)
+			button.pressed.connect(app._select_eliminate_count.bind(value))
+			eliminate_count_buttons[value] = button
+		_style_choice_buttons(eliminate_count_buttons, app.settings_store.eliminate_count_choice)
 
-	_label(settings_root, "РАЗМЕР ПОЛЯ", Vector2(24, 270), Vector2(450, 18), 12, TEXT_MAIN)
-	board_size_buttons = {}
-	for value in [5, 6, 7]:
-		var idx := board_size_buttons.size()
-		var button := _make_button(settings_root, "%d×%d" % [value, value], Vector2(24 + idx * 108, 290), Vector2(100, 28))
-		button.add_theme_font_size_override("font_size", 10)
-		button.pressed.connect(app._select_board_size.bind(value))
-		board_size_buttons[value] = button
-	_style_choice_buttons(board_size_buttons, app.settings_store.board_size_choice)
-	_label(settings_root, "Фигуры и пушки всегда стартуют на расстоянии 1 от углов.", Vector2(24, 322), Vector2(450, 16), 9, TEXT_DIM)
+		_label(settings_root, "ЗАЩИТЫ", Vector2(24, 274), Vector2(120, 16), 10, TEXT_MAIN)
+		protect_count_buttons = {}
+		for value in range(16):
+			var button := _make_button(settings_root, str(value), Vector2(24 + value * 26, 292), Vector2(24, 24))
+			button.add_theme_font_size_override("font_size", 8)
+			button.pressed.connect(app._select_protect_count.bind(value))
+			protect_count_buttons[value] = button
+		_style_choice_buttons(protect_count_buttons, app.settings_store.protect_count_choice)
+		_label(settings_root, "Сумма ликвидаций и защит влияет на достаточность основной колоды.", Vector2(24, 326), Vector2(450, 16), 9, TEXT_DIM)
+	else:
+		_label(settings_root, "КОЛИЧЕСТВО ЛУННОЙ ЭНЕРГИИ", Vector2(24, 202), Vector2(220, 22), 11, TEXT_MAIN)
+		lunar_energy_slider = HSlider.new()
+		lunar_energy_slider.position = Vector2(254, 203)
+		lunar_energy_slider.size = Vector2(160, 20)
+		lunar_energy_slider.min_value = 0
+		lunar_energy_slider.max_value = 20
+		lunar_energy_slider.step = 1
+		lunar_energy_slider.value = app.settings_store.lunar_energy
+		lunar_energy_slider.mouse_filter = Control.MOUSE_FILTER_STOP
+		lunar_energy_slider.value_changed.connect(_on_lunar_energy_changed)
+		settings_root.add_child(lunar_energy_slider)
+		lunar_energy_label = _label(
+			settings_root,
+			str(app.settings_store.lunar_energy),
+			Vector2(420, 202),
+			Vector2(54, 22),
+			12,
+			GOLD,
+			HORIZONTAL_ALIGNMENT_CENTER
+		)
+		_label(settings_root, "Каждое применение ликвидации или защиты тратит 1 лунную энергию.", Vector2(24, 234), Vector2(450, 16), 9, TEXT_DIM)
+		_label(settings_root, "При 0 энергии карты в руке затемняются и становятся недоступны.", Vector2(24, 252), Vector2(450, 16), 9, TEXT_DIM)
 
-	_label(settings_root, "ДАЛЬНОСТЬ ПУШКИ", Vector2(24, 342), Vector2(450, 18), 12, TEXT_MAIN)
-	cannon_range_buttons = {}
-	for value in [2, 3]:
-		var idx := cannon_range_buttons.size()
-		var button := _make_button(settings_root, "%d×%d" % [value, value], Vector2(24 + idx * 108, 362), Vector2(100, 28))
-		button.add_theme_font_size_override("font_size", 10)
-		button.pressed.connect(app._select_cannon_range.bind(value))
-		cannon_range_buttons[value] = button
-	_style_choice_buttons(cannon_range_buttons, app.settings_store.cannon_range_choice)
-	_label(settings_root, "Пушка контролирует квадрат %d×%d и стоит в его углу." % [app.settings_store.cannon_range_choice, app.settings_store.cannon_range_choice], Vector2(24, 394), Vector2(450, 16), 9, TEXT_DIM)
-
-	# Правая колонка.
-	_label(settings_root, "ЗДОРОВЬЕ", Vector2(500, 52), Vector2(456, 18), 12, TEXT_MAIN)
-	_label(settings_root, "ФИГУРА", Vector2(500, 74), Vector2(100, 16), 10, TEXT_MAIN)
-	king_hp_buttons = {}
-	for value in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, -1]:
-		var idx := king_hp_buttons.size()
-		var caption := "∞" if value == -1 else str(value)
-		var button := _make_button(settings_root, caption, Vector2(506 + idx * 39, 94), Vector2(36, 24))
-		button.add_theme_font_size_override("font_size", 8)
-		button.pressed.connect(app._select_king_hp.bind(value))
-		king_hp_buttons[value] = button
-	_style_choice_buttons(king_hp_buttons, app.settings_store.king_hp_choice)
-
-	_label(settings_root, "ПУШКА", Vector2(500, 128), Vector2(100, 16), 10, TEXT_MAIN)
-	castle_hp_buttons = {}
-	for value in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, -1]:
-		var idx := castle_hp_buttons.size()
-		var caption := "∞" if value == -1 else str(value)
-		var button := _make_button(settings_root, caption, Vector2(506 + idx * 39, 148), Vector2(36, 24))
-		button.add_theme_font_size_override("font_size", 8)
-		button.pressed.connect(app._select_castle_hp.bind(value))
-		castle_hp_buttons[value] = button
-	_style_choice_buttons(castle_hp_buttons, app.settings_store.castle_hp_choice)
-	_label(settings_root, "Пушка, став фигурой, сохраняет текущее здоровье (не выше максимума фигуры).", Vector2(500, 182), Vector2(456, 16), 9, TEXT_DIM)
-
-	_label(settings_root, "ОСОБЫЕ КАРТЫ В КОЛОДЕ", Vector2(500, 210), Vector2(456, 18), 12, TEXT_MAIN)
-	_label(settings_root, "ЛИКВИДАЦИИ", Vector2(500, 232), Vector2(120, 16), 10, TEXT_MAIN)
-	eliminate_count_buttons = {}
-	for value in range(16):
-		var button := _make_button(settings_root, str(value), Vector2(506 + value * 26, 252), Vector2(24, 24))
-		button.add_theme_font_size_override("font_size", 8)
-		button.pressed.connect(app._select_eliminate_count.bind(value))
-		eliminate_count_buttons[value] = button
-	_style_choice_buttons(eliminate_count_buttons, app.settings_store.eliminate_count_choice)
-
-	_label(settings_root, "ЗАЩИТЫ", Vector2(500, 286), Vector2(120, 16), 10, TEXT_MAIN)
-	protect_count_buttons = {}
-	for value in range(16):
-		var button := _make_button(settings_root, str(value), Vector2(506 + value * 26, 306), Vector2(24, 24))
-		button.add_theme_font_size_override("font_size", 8)
-		button.pressed.connect(app._select_protect_count.bind(value))
-		protect_count_buttons[value] = button
-	_style_choice_buttons(protect_count_buttons, app.settings_store.protect_count_choice)
-	_label(settings_root, "Сумма ликвидаций и защит влияет на достаточность основной колоды.", Vector2(500, 340), Vector2(456, 16), 9, TEXT_DIM)
-
-	_label(settings_root, "РАЗМЕР СТОЛА", Vector2(500, 358), Vector2(200, 16), 10, TEXT_MAIN)
-	community_slots_buttons = {}
-	for value in [5, 6, 7]:
-		var idx := community_slots_buttons.size()
-		var button := _make_button(settings_root, str(value), Vector2(500 + idx * 70, 376), Vector2(62, 26))
-		button.add_theme_font_size_override("font_size", 10)
-		button.pressed.connect(app._select_community_slots.bind(value))
-		community_slots_buttons[value] = button
-	_style_choice_buttons(community_slots_buttons, app.settings_store.community_slots_choice)
-
-	var timer_button := _make_button(settings_root, "ТАЙМЕР", Vector2(500, 410), Vector2(220, 28))
+	var timer_button := _make_button(settings_root, "ТАЙМЕР", Vector2(24, 356), Vector2(220, 28))
 	timer_button.add_theme_font_size_override("font_size", 10)
 	timer_button.pressed.connect(app._open_timer_panel)
-	var probs_button := _make_button(settings_root, "ВЕРОЯТНОСТИ ТАРО", Vector2(730, 410), Vector2(220, 28))
+	var probs_button := _make_button(settings_root, "ВЕРОЯТНОСТИ ТАРО", Vector2(254, 356), Vector2(220, 28))
 	probs_button.add_theme_font_size_override("font_size", 10)
 	probs_button.pressed.connect(app._open_tarot_prob_panel)
+	var archive_button := _make_button(settings_root, "АРХИВНЫЕ", Vector2(484, 356), Vector2(220, 28))
+	archive_button.add_theme_font_size_override("font_size", 10)
+	archive_button.pressed.connect(app._open_archive_settings)
+
+	# Правая колонка: вариация «Карты в руке».
+	draw_choice_count_slider = null
+	draw_choice_count_label = null
+	_label(settings_root, "КАРТЫ В РУКЕ", Vector2(500, 52), Vector2(456, 18), 12, TEXT_MAIN)
+	hand_mode_buttons = {}
+	var holdem_button := _make_button(settings_root, "ХОЛДЕМ", Vector2(500, 72), Vector2(220, 28))
+	holdem_button.add_theme_font_size_override("font_size", 10)
+	holdem_button.pressed.connect(_select_hand_mode.bind("holdem"))
+	hand_mode_buttons["holdem"] = holdem_button
+	var draw_button := _make_button(settings_root, "ДРО", Vector2(736, 72), Vector2(220, 28))
+	draw_button.add_theme_font_size_override("font_size", 10)
+	draw_button.pressed.connect(_select_hand_mode.bind("draw"))
+	hand_mode_buttons["draw"] = draw_button
+	_style_choice_buttons(hand_mode_buttons, app.settings_store.hand_mode)
+	if app.settings_store.hand_mode == "draw":
+		_label(settings_root, "КОЛИЧЕСТВО КАРТ НА ВЫБОР", Vector2(500, 114), Vector2(280, 20), 11, TEXT_MAIN)
+		draw_choice_count_label = _label(
+			settings_root,
+			str(app.settings_store.draw_choice_count),
+			Vector2(790, 114),
+			Vector2(56, 20),
+			12,
+			GOLD,
+			HORIZONTAL_ALIGNMENT_CENTER
+		)
+		draw_choice_count_slider = HSlider.new()
+		draw_choice_count_slider.position = Vector2(500, 140)
+		draw_choice_count_slider.size = Vector2(346, 20)
+		draw_choice_count_slider.min_value = 3
+		draw_choice_count_slider.max_value = 6
+		draw_choice_count_slider.step = 1
+		draw_choice_count_slider.value = app.settings_store.draw_choice_count
+		draw_choice_count_slider.mouse_filter = Control.MOUSE_FILTER_STOP
+		draw_choice_count_slider.value_changed.connect(_on_draw_choice_count_changed)
+		settings_root.add_child(draw_choice_count_slider)
+		var draw_note := _label(
+			settings_root,
+			"Каждый игрок получает указанное число карт и выбирает из них две. На выбор даётся 60 секунд; невыбранные карты уходят в сброс.",
+			Vector2(500, 170),
+			Vector2(456, 44),
+			9,
+			TEXT_DIM
+		)
+		draw_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 	if not manual:
 		var preset_title := "Вручную"
 		if active_preset == "standard":
 			preset_title = "Стандарт"
+		elif active_preset == "fun":
+			preset_title = "Безудержное веселье"
 		_label(panel, "РЕЖИМ: " + preset_title.to_upper(), Vector2(24, 100), Vector2(932, 24), 16, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
 		var summary := _create_summary_text()
 		var summary_label := _label(panel, summary, Vector2(60, 134), Vector2(860, 40), 11, TEXT_MAIN, HORIZONTAL_ALIGNMENT_CENTER)
@@ -444,11 +495,15 @@ func _draw_create_match_overlay() -> void:
 	_label(panel, validation_text, Vector2(24, validation_y), Vector2(932, 18), 10, error_color, HORIZONTAL_ALIGNMENT_CENTER)
 	_label(panel, "Основная колода: %d карт. Требуется: %d." % [app.settings_store.main_deck_count(), app.settings_store.required_main_deck_count()], Vector2(24, deck_y), Vector2(932, 16), 9, TEXT_DIM, HORIZONTAL_ALIGNMENT_CENTER)
 
-	var cancel_button := _make_button(panel, "ОТМЕНА", Vector2(250, buttons_y), Vector2(220, 36))
+	var cancel_button := _make_button(panel, "ОТМЕНА", Vector2(75, buttons_y), Vector2(190, 36))
 	cancel_button.pressed.connect(app._on_cancel_create_pressed)
-	var create_button := _make_button(panel, "СОЗДАТЬ И ЖДАТЬ", Vector2(510, buttons_y), Vector2(220, 36))
-	create_button.add_theme_font_size_override("font_size", 13)
-	create_button.disabled = not settings_error.is_empty()
-	create_button.pressed.connect(app._confirm_create_match)
+	var open_button := _make_button(panel, "СОЗДАТЬ ОТКРЫТЫЙ", Vector2(285, buttons_y), Vector2(300, 36))
+	open_button.add_theme_font_size_override("font_size", 12)
+	open_button.disabled = not settings_error.is_empty()
+	open_button.pressed.connect(app._confirm_create_match.bind(false))
+	var private_button := _make_button(panel, "СОЗДАТЬ ПРИВАТНЫЙ", Vector2(605, buttons_y), Vector2(300, 36))
+	private_button.add_theme_font_size_override("font_size", 12)
+	private_button.disabled = not settings_error.is_empty()
+	private_button.pressed.connect(app._confirm_create_match.bind(true))
 
 

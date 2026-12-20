@@ -91,7 +91,7 @@ func _build() -> void:
 	find_button.add_theme_font_size_override("font_size", 16)
 	find_button.disabled = not nick_valid
 	find_button.tooltip_text = "Сначала введите никнейм"
-	find_button.pressed.connect(app._on_find_match_pressed)
+	find_button.pressed.connect(app._open_find_match_panel)
 
 	var leaderboard_button := button(
 		panel, "ТАБЛИЦА ЛИДЕРОВ", Vector2(40, 286), Vector2(230, 30)

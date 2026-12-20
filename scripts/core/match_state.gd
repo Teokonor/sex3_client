@@ -48,6 +48,18 @@ var tarot_pending: Dictionary = {}
 var tarot_wheel_index := -1
 var tarot_strength_delta := 0
 var tarot_sun_suit := ""
+var lunar_mode := "deck"
+var lunar_energy := {"white": 0, "black": 0}
+var special_from_hand := false
+var phase := "play"
+var hand_mode := "holdem"
+var draw_choice_count := 4
+var draw_options := {"white": [], "black": []}
+var draw_selected: Array[int] = []
+var draw_confirmed := false
+var draw_remaining := 0.0
+var draw_selected_by_side: Dictionary = {}
+var draw_confirmed_by_side: Dictionary = {}
 var empress: Dictionary = {}
 var walls: Array = []
 var game_over := false
@@ -57,6 +69,7 @@ var network_state := "idle"
 var server_error := ""
 var pending_action := false
 var search_role := ""
+var private_room_code := ""
 var clock_remaining := {"white": 0.0, "black": 0.0}
 var clock_current := ""
 var clock_move_counts := {"white": 0, "black": 0}
@@ -81,6 +94,7 @@ func _can_interact() -> bool:
 		and not pending_action
 		and not replay_mode
 		and my_side != ""
+		and phase == "play"
 		and current_player == my_side
 		and tarot_pending.is_empty()
 	)
@@ -94,9 +108,48 @@ func _can_choose_tarot() -> bool:
 		and not pending_action
 		and not replay_mode
 		and my_side != ""
+		and phase == "play"
 		and current_player == my_side
 		and not tarot_pending.is_empty()
 	)
+
+
+func _is_draw_phase() -> bool:
+	return phase == "draw"
+
+
+func _draw_selection_for(side: String) -> Array:
+	if replay_mode and draw_selected_by_side.has(side):
+		return draw_selected_by_side[side]
+	if side == my_side:
+		return draw_selected
+	return []
+
+
+func _is_draw_selected(side: String, index: int) -> bool:
+	return _draw_selection_for(side).has(index)
+
+
+func _draw_confirmed_for(side: String) -> bool:
+	if replay_mode and draw_confirmed_by_side.has(side):
+		return bool(draw_confirmed_by_side[side])
+	return side == my_side and draw_confirmed
+
+
+func _can_select_draw() -> bool:
+	return (
+		network_state == "playing"
+		and not replay_mode
+		and not game_over
+		and not pending_action
+		and my_side != ""
+		and phase == "draw"
+		and not draw_confirmed
+	)
+
+
+func _can_confirm_draw() -> bool:
+	return _can_select_draw() and draw_selected.size() == 2
 
 
 
@@ -130,6 +183,14 @@ func _has_any_action(player: String) -> bool:
 	if _can_collect_for(player):
 		return true
 
+	if lunar_mode == "hand" and int(lunar_energy.get(player, 0)) > 0:
+		for card in board:
+			if card != null:
+				return true
+		for card in community:
+			if card != null:
+				return true
+
 	for piece_id in [player + "_king", player + "_castle"]:
 		if not pieces.has(piece_id):
 			continue
@@ -156,11 +217,11 @@ func _movement_mode(piece_id: String) -> String:
 		11:
 			return "knight"
 		12:
-			return "bishop"
-		13:
-			return "rook"
-		14:
 			return "queen"
+		13:
+			return "bishop"
+		14:
+			return "rook"
 		_:
 			return "adjacent"
 
@@ -334,7 +395,7 @@ func _is_special_target_board_cell(cell: Vector2i) -> bool:
 	var index := _cell_index(cell)
 	if board[index] == null:
 		return false
-	if index == _source_special_index():
+	if not special_from_hand and index == _source_special_index():
 		return false
 	if special_mode == "protect":
 		return not board_auras.has(index)
@@ -345,7 +406,7 @@ func _is_special_target_board_cell(cell: Vector2i) -> bool:
 
 
 func _has_random_field_targets() -> bool:
-	var source_index := _source_special_index()
+	var source_index := -1 if special_from_hand else _source_special_index()
 	var occupied: Dictionary = {}
 	for cell in pieces.values():
 		occupied[_cell_index(cell)] = true

@@ -7,7 +7,7 @@ const LOCAL_SERVER_URL := "ws://127.0.0.1:3322/ws"
 const GLOBAL_SERVER_URL := "ws://176.53.245.145:3322/ws"
 # Формат: 0.x.y. Второе число меняется при изменениях сервера,
 # третье — при изменениях только клиента.
-const CLIENT_VERSION := "0.8.0"
+const CLIENT_VERSION := "0.9.0"
 
 
 const SETTINGS_PATH := "user://settings.cfg"
@@ -15,8 +15,10 @@ const GAME_SCREEN_SCENE := preload("res://scenes/screens/game_screen.tscn")
 const AUTH_SCREEN := preload("res://scenes/screens/auth_screen.tscn")
 const LOBBY_SCREEN := preload("res://scenes/screens/lobby_screen.tscn")
 const TIMER_PANEL_SCREEN := preload("res://scenes/screens/timer_panel_screen.tscn")
+const ARCHIVE_SETTINGS_SCREEN := preload("res://scenes/screens/archive_settings_screen.tscn")
 const DEBUG_TAROT_SCREEN := preload("res://scenes/screens/debug_tarot_screen.tscn")
 const CREATE_MATCH_SCREEN := preload("res://scenes/screens/create_match_screen.tscn")
+const FIND_MATCH_SCREEN := preload("res://scenes/screens/find_match_screen.tscn")
 const TAROT_PROBABILITY_SCREEN := preload("res://scenes/screens/tarot_probability_screen.tscn")
 const REPLAY_BROWSER_SCREEN := preload("res://scenes/screens/replay_browser_screen.tscn")
 const REPLAY_RULES_SCREEN := preload("res://scenes/screens/replay_rules_screen.tscn")
@@ -114,6 +116,11 @@ var leaderboard_error := ""
 var leaderboard_players: Array = []
 var leaderboard_mode := ""
 var show_manual_settings := false
+var show_archive_settings := false
+var show_find_match_panel := false
+var find_match_code := ""
+var find_match_error := ""
+var private_code_copied := false
 var server_mode := "global"
 var server_url := GLOBAL_SERVER_URL
 var nickname := ""
@@ -309,6 +316,7 @@ func _update_front_controls() -> void:
 		auth_client.authenticated
 		and match_state.network_state == "idle"
 		and not show_create_panel
+		and not show_find_match_panel
 		and not replay_browser_open
 		and not match_state.replay_mode
 		and not show_leaderboard
@@ -409,7 +417,12 @@ func _start_matchmaking(request: Dictionary) -> void:
 	show_create_panel = false
 	show_timer_panel = false
 	show_tarot_prob_panel = false
+	show_archive_settings = false
+	show_find_match_panel = false
+	find_match_error = ""
+	private_code_copied = false
 	match_state.search_role = ""
+	match_state.private_room_code = ""
 	match_state.game_over = false
 	game_screen.collapse_rules()
 	result = {}
@@ -419,6 +432,11 @@ func _start_matchmaking(request: Dictionary) -> void:
 	match_state.network_state = "connecting"
 	var payload := request.duplicate(true)
 	payload["nickname"] = nickname
+	var request_type := String(payload.get("type", ""))
+	if request_type == "create_private_match":
+		match_state.search_role = "private_creator"
+	elif request_type == "join_private":
+		match_state.search_role = "private_join"
 	var request_result := network.request(
 		payload, auth_client.authenticated_ws_url(server_url)
 	)
@@ -435,8 +453,12 @@ func _cancel_search() -> void:
 	match_state.pending_action = false
 	confirm_exit = false
 	show_create_panel = false
+	show_find_match_panel = false
+	find_match_error = ""
+	private_code_copied = false
 	match_state.network_state = "idle"
 	match_state.search_role = ""
+	match_state.private_room_code = ""
 	match_state.my_side = ""
 	match_state.opponent_side = ""
 	_clear_game_view()
@@ -448,7 +470,8 @@ func _poll_network() -> void:
 		_handle_server_text(server_text)
 
 	if network.take_request_sent():
-		match_state.network_state = "searching"
+		if match_state.network_state == "connecting":
+			match_state.network_state = "searching"
 		_render()
 	elif network.take_request_failed():
 		match_state.network_state = "error"
@@ -499,6 +522,13 @@ func _handle_server_text(text: String) -> void:
 			match_state.search_role = String(message.get("role", match_state.search_role))
 			match_state.pending_action = false
 			_render()
+		"private_room_created":
+			match_state.network_state = "searching"
+			match_state.search_role = "private_creator"
+			match_state.private_room_code = String(message.get("code", ""))
+			match_state.pending_action = false
+			private_code_copied = false
+			_render()
 		"clock":
 			var clock_value = message.get("clock")
 			if clock_value is Dictionary:
@@ -512,11 +542,16 @@ func _handle_server_text(text: String) -> void:
 					"white": int(counts_value.get("white", 0)) if counts_value is Dictionary else 0,
 					"black": int(counts_value.get("black", 0)) if counts_value is Dictionary else 0,
 				}
+				match_state.draw_remaining = float(clock_value.get("draw_remaining", match_state.draw_remaining))
 				game_screen.sync_from(self)
 				game_screen.update_clock_labels()
 		"match_found", "state":
 			var state_value = message.get("state")
 			if state_value is Dictionary:
+				if message_type == "match_found":
+					match_state.private_room_code = ""
+					match_state.search_role = ""
+					private_code_copied = false
 				_apply_server_state(state_value)
 				match_state.network_state = "playing"
 				match_state.pending_action = false
@@ -525,10 +560,16 @@ func _handle_server_text(text: String) -> void:
 		"error":
 			match_state.server_error = String(message.get("message", "Ошибка сервера."))
 			match_state.pending_action = false
+			show_find_match_panel = false
+			find_match_error = ""
+			match_state.private_room_code = ""
+			private_code_copied = false
 			if match_state.network_state != "playing":
 				match_state.network_state = "error"
 			_render()
 		"opponent_left":
+			if match_state.game_over and not result.is_empty():
+				return
 			match_state.network_state = "opponent_left"
 			match_state.pending_action = false
 			confirm_exit = false
@@ -562,6 +603,50 @@ func _apply_server_state(state: Dictionary) -> void:
 		match_state.match_cannon_range = int(settings_payload.get("cannon_range", 2))
 		if match_state.match_cannon_range not in [2, 3]:
 			match_state.match_cannon_range = 2
+	match_state.lunar_mode = String(state.get("lunar_mode", match_state.lunar_mode))
+	var lunar_payload = state.get("lunar_energy", {})
+	if lunar_payload is Dictionary:
+		match_state.lunar_energy = {
+			"white": int(lunar_payload.get("white", 0)),
+			"black": int(lunar_payload.get("black", 0)),
+		}
+	match_state.phase = String(state.get("phase", "play"))
+	if match_state.phase not in ["draw", "play"]:
+		match_state.phase = "play"
+	match_state.hand_mode = String(state.get("hand_mode", match_state.hand_mode))
+	if match_state.hand_mode not in ["holdem", "draw"]:
+		match_state.hand_mode = "holdem"
+	match_state.draw_choice_count = int(state.get("draw_choice_count", match_state.draw_choice_count))
+	match_state.draw_options = {"white": [], "black": []}
+	var draw_options_payload = state.get("draw_options", {})
+	if draw_options_payload is Dictionary:
+		for draw_side in ["white", "black"]:
+			var side_options = draw_options_payload.get(draw_side, [])
+			if side_options is Array:
+				for card_payload in side_options:
+					match_state.draw_options[draw_side].append(_card_from_network(card_payload))
+	match_state.draw_selected.clear()
+	var draw_selected_payload = state.get("draw_selected", [])
+	if draw_selected_payload is Array:
+		for item in draw_selected_payload:
+			match_state.draw_selected.append(int(item))
+	match_state.draw_confirmed = bool(state.get("draw_confirmed", false))
+	match_state.draw_remaining = float(state.get("draw_remaining", 0.0))
+	match_state.draw_selected_by_side = {}
+	var selected_sides_payload = state.get("draw_selected_by_side", {})
+	if selected_sides_payload is Dictionary:
+		for draw_side in ["white", "black"]:
+			if selected_sides_payload.has(draw_side) and selected_sides_payload[draw_side] is Array:
+				var side_selected: Array[int] = []
+				for item in selected_sides_payload[draw_side]:
+					side_selected.append(int(item))
+				match_state.draw_selected_by_side[draw_side] = side_selected
+	match_state.draw_confirmed_by_side = {}
+	var confirmed_sides_payload = state.get("draw_confirmed_by_side", {})
+	if confirmed_sides_payload is Dictionary:
+		for draw_side in ["white", "black"]:
+			if confirmed_sides_payload.has(draw_side):
+				match_state.draw_confirmed_by_side[draw_side] = bool(confirmed_sides_payload[draw_side])
 
 	var pending_raw = state.get("tarot_pending")
 	var new_pending: Dictionary = pending_raw if pending_raw is Dictionary else {}
@@ -732,6 +817,7 @@ func _apply_server_state(state: Dictionary) -> void:
 
 	match_state.selected_piece_id = ""
 	match_state.special_mode = ""
+	match_state.special_from_hand = false
 
 
 func _card_from_network(payload):
@@ -793,6 +879,17 @@ func _clear_game_view() -> void:
 	match_state.tarot_wheel_index = -1
 	match_state.tarot_strength_delta = 0
 	match_state.tarot_sun_suit = ""
+	match_state.lunar_mode = "deck"
+	match_state.lunar_energy = {"white": 0, "black": 0}
+	match_state.phase = "play"
+	match_state.hand_mode = "holdem"
+	match_state.draw_choice_count = 4
+	match_state.draw_options = {"white": [], "black": []}
+	match_state.draw_selected.clear()
+	match_state.draw_confirmed = false
+	match_state.draw_remaining = 0.0
+	match_state.draw_selected_by_side = {}
+	match_state.draw_confirmed_by_side = {}
 	tarot_devil_suit = ""
 	tarot_devil_rank = 0
 	tarot_tower_point = Vector2i(-1, -1)
@@ -805,8 +902,11 @@ func _clear_game_view() -> void:
 	tarot_help_id = ""
 	match_state.selected_piece_id = ""
 	match_state.special_mode = ""
+	match_state.special_from_hand = false
 	match_state.pieces_hidden = false
 	match_state.game_over = false
+	match_state.private_room_code = ""
+	private_code_copied = false
 	result = {}
 	match_state.deck_count = 0
 	match_state.discard_count = 0
@@ -833,6 +933,7 @@ func _send_action(action: String, extra: Dictionary = {}) -> bool:
 	match_state.pending_action = true
 	match_state.selected_piece_id = ""
 	match_state.special_mode = ""
+	match_state.special_from_hand = false
 	match_state.server_error = ""
 	_render()
 	return true
@@ -930,7 +1031,10 @@ func _on_slot_pressed(index: int) -> void:
 		return
 	if not match_state._is_special_target_slot(index):
 		return
-	_send_action("special", {"slot": index})
+	_send_action("special", {
+		"slot": index,
+		"kind": match_state.special_mode,
+	})
 
 
 func _rotate_castle(step: int) -> void:
@@ -950,6 +1054,7 @@ func _on_collect_pressed() -> void:
 
 	if not match_state.special_mode.is_empty():
 		match_state.special_mode = ""
+		match_state.special_from_hand = false
 		_render()
 		return
 
@@ -961,12 +1066,33 @@ func _on_collect_pressed() -> void:
 		var kind := String(card.get("kind", "card"))
 		if kind == "eliminate" or kind == "protect":
 			match_state.special_mode = kind
+			match_state.special_from_hand = false
 			match_state.selected_piece_id = ""
 			match_state.server_error = ""
 			_render()
 			return
 
 	_send_action("collect")
+
+
+func _on_lunar_card_pressed(kind: String) -> void:
+	if kind != "eliminate" and kind != "protect":
+		return
+	if match_state.lunar_mode != "hand" or not match_state._can_interact():
+		return
+	var energy := int(match_state.lunar_energy.get(match_state.my_side, 0))
+	if energy <= 0:
+		return
+	if match_state.special_from_hand and match_state.special_mode == kind:
+		match_state.special_mode = ""
+		match_state.special_from_hand = false
+		_render()
+		return
+	match_state.special_mode = kind
+	match_state.special_from_hand = true
+	match_state.selected_piece_id = ""
+	match_state.server_error = ""
+	_render()
 
 
 func _on_skip_pressed() -> void:
@@ -1013,14 +1139,17 @@ func _on_create_match_pressed() -> void:
 	match_state.network_state = "idle"
 	show_create_panel = true
 	show_manual_settings = false
+	show_archive_settings = false
+	show_find_match_panel = false
+	find_match_error = ""
 	settings_store.refill_mode = String(settings_store.game_settings.get("refill_mode", "immediate"))
-	settings_store.refill_delay_choice = int(settings_store.game_settings.get("refill_delay", 1))
-	settings_store.damage_mode = String(settings_store.game_settings.get("damage_mode", "move"))
+	settings_store.refill_delay_choice = int(settings_store.game_settings.get("refill_delay", 4))
+	settings_store.damage_mode = String(settings_store.game_settings.get("damage_mode", "action"))
 	settings_store.board_size_choice = int(settings_store.game_settings.get("board_size", 5))
 	settings_store.community_slots_choice = int(settings_store.game_settings.get("community_slots", 5))
 	settings_store.cannon_range_choice = int(settings_store.game_settings.get("cannon_range", 2))
 	settings_store.tarot_enabled = bool(settings_store.game_settings.get("tarot_enabled", true))
-	settings_store.tarot_probabilities = settings_store.normalize_prob_array(settings_store.game_settings.get("tarot_probabilities", [30, 10, 3, 0, 0]))
+	settings_store.tarot_probabilities = settings_store.normalize_prob_array(settings_store.game_settings.get("tarot_probabilities", [37, 10, 3, 0, 0]))
 	settings_store.tarot_refill_probabilities = settings_store.normalize_prob_array(
 		settings_store.game_settings.get("tarot_refill_probabilities", settings_store.tarot_probabilities)
 	)
@@ -1040,24 +1169,115 @@ func _on_create_match_pressed() -> void:
 	settings_store.eliminate_count_choice = int(settings_store.game_settings.get("eliminate_count", 8))
 	settings_store.protect_count_choice = int(settings_store.game_settings.get("protect_count", 8))
 	settings_store.king_hp_choice = int(settings_store.game_settings.get("king_hp", 2))
-	settings_store.castle_hp_choice = int(settings_store.game_settings.get("castle_hp", 5))
+	settings_store.castle_hp_choice = int(settings_store.game_settings.get("castle_hp", -1))
+	settings_store.lunar_cards_mode = String(settings_store.game_settings.get("lunar_cards_mode", "deck"))
+	if settings_store.lunar_cards_mode not in ["deck", "hand"]:
+		settings_store.lunar_cards_mode = "deck"
+	settings_store.lunar_energy = clampi(
+		int(settings_store.game_settings.get("lunar_energy", 4)),
+		0,
+		20
+	)
+	settings_store.hand_mode = String(settings_store.game_settings.get("hand_mode", "holdem"))
+	if settings_store.hand_mode not in ["holdem", "draw"]:
+		settings_store.hand_mode = "holdem"
+	settings_store.draw_choice_count = int(settings_store.game_settings.get("draw_choice_count", 4))
+	if settings_store.draw_choice_count not in [3, 4, 5, 6]:
+		settings_store.draw_choice_count = 4
 	game_screen.collapse_rules()
 	_render()
 
 
 func _on_find_match_pressed() -> void:
+	_open_find_match_panel()
+
+
+func _open_find_match_panel() -> void:
 	if not _nickname_valid():
 		nickname_error = "Сначала введите корректный никнейм."
 		_render()
 		return
-	show_create_panel = false
+	show_find_match_panel = true
+	find_match_code = ""
+	find_match_error = ""
+	_render()
+
+
+func _close_find_match_panel() -> void:
+	show_find_match_panel = false
+	find_match_error = ""
+	_render()
+
+
+func _on_find_match_code_changed(text: String) -> void:
+	find_match_code = text
+	find_match_error = ""
+
+
+func _paste_find_match_code() -> void:
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		find_match_error = "Буфер обмена недоступен."
+		_render()
+		return
+	find_match_code = DisplayServer.clipboard_get().strip_edges()
+	if find_match_code.length() > 6:
+		find_match_code = find_match_code.substr(0, 6)
+	find_match_error = ""
+	_render()
+
+
+func _valid_room_code(code: String) -> bool:
+	if code.length() != 6:
+		return false
+	for index in range(code.length()):
+		if "0123456789".find(code[index]) == -1:
+			return false
+	return true
+
+
+func _on_find_open_match_pressed() -> void:
+	if not _nickname_valid():
+		nickname_error = "Сначала введите корректный никнейм."
+		_render()
+		return
+	show_find_match_panel = false
+	find_match_error = ""
 	_start_matchmaking({"type": "find_match"})
+
+
+func _on_find_private_match_pressed() -> void:
+	if not _nickname_valid():
+		nickname_error = "Сначала введите корректный никнейм."
+		_render()
+		return
+	var code := find_match_code.strip_edges()
+	if not _valid_room_code(code):
+		find_match_error = "Введите шестизначный номер комнаты."
+		_render()
+		return
+	show_find_match_panel = false
+	find_match_error = ""
+	find_match_code = ""
+	_start_matchmaking({"type": "join_private", "code": code})
+
+
+func _copy_private_room_code() -> void:
+	var code := String(match_state.private_room_code)
+	if code.is_empty():
+		return
+	if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		DisplayServer.clipboard_set(code)
+	private_code_copied = true
+	_render()
 
 
 func _on_cancel_create_pressed() -> void:
 	show_create_panel = false
 	show_timer_panel = false
 	show_tarot_prob_panel = false
+	show_archive_settings = false
+	show_find_match_panel = false
+	find_match_error = ""
 	_render()
 
 
@@ -1200,7 +1420,7 @@ func _adjust_clock_control_bonus(delta: int) -> void:
 	_render()
 
 
-func _confirm_create_match() -> void:
+func _confirm_create_match(private_room: bool = false) -> void:
 	if not _nickname_valid():
 		nickname_error = "Сначала введите корректный никнейм."
 		_render()
@@ -1208,7 +1428,10 @@ func _confirm_create_match() -> void:
 	if not settings_store.settings_error().is_empty():
 		return
 	settings_store.save_game()
-	_start_matchmaking(settings_store.match_request())
+	var request := settings_store.match_request()
+	if private_room:
+		request["type"] = "create_private_match"
+	_start_matchmaking(request)
 
 
 func _request_exit() -> void:
@@ -1240,6 +1463,9 @@ func _enter_lobby() -> void:
 	show_create_panel = false
 	show_timer_panel = false
 	show_tarot_prob_panel = false
+	show_archive_settings = false
+	show_find_match_panel = false
+	find_match_error = ""
 	show_version_history = false
 	show_leaderboard = false
 	show_combinations = false
@@ -1255,7 +1481,10 @@ func _enter_lobby() -> void:
 func _try_special_board_target(cell: Vector2i) -> void:
 	if not match_state._can_interact() or not match_state._is_special_target_board_cell(cell):
 		return
-	_send_action("special", {"cell": [cell.x, cell.y]})
+	_send_action("special", {
+		"cell": [cell.x, cell.y],
+		"kind": match_state.special_mode,
+	})
 
 
 func _on_random_field_pressed() -> void:
@@ -1263,7 +1492,10 @@ func _on_random_field_pressed() -> void:
 		return
 	if not match_state._has_random_field_targets():
 		return
-	_send_action("special", {"random_field": true})
+	_send_action("special", {
+		"random_field": true,
+		"kind": match_state.special_mode,
+	})
 
 
 func _handle_tarot_board_cell(cell: Vector2i) -> void:
@@ -1286,9 +1518,40 @@ func _handle_tarot_board_cell(cell: Vector2i) -> void:
 
 
 func _on_hand_card_pressed(index: int) -> void:
+	if match_state.phase == "draw":
+		return
 	if not match_state._is_tarot_hand_target(index):
 		return
 	match_state.tarot_wheel_index = index
+	_render()
+
+
+func _on_draw_card_pressed(index: int) -> void:
+	if not match_state._can_select_draw():
+		return
+	var my_options: Array = match_state.draw_options.get(match_state.my_side, [])
+	if index < 0 or index >= my_options.size():
+		return
+	if not match_state.draw_selected.has(index) and match_state.draw_selected.size() >= 2:
+		return
+	if not _send_json({"type": "action", "action": "draw_toggle", "index": index}):
+		match_state.network_state = "error"
+		match_state.server_error = "Соединение с сервером потеряно."
+		_render()
+		return
+	match_state.server_error = ""
+
+
+func _on_draw_confirm_pressed() -> void:
+	if not match_state._can_confirm_draw():
+		return
+	if not _send_json({"type": "action", "action": "draw_confirm"}):
+		match_state.network_state = "error"
+		match_state.server_error = "Соединение с сервером потеряно."
+		_render()
+		return
+	match_state.pending_action = true
+	match_state.server_error = ""
 	_render()
 
 
@@ -1426,6 +1689,14 @@ func _render_overlay() -> void:
 		_show_overlay(TAROT_PROBABILITY_SCREEN)
 		return
 
+	if show_archive_settings:
+		_show_overlay(ARCHIVE_SETTINGS_SCREEN)
+		return
+
+	if show_find_match_panel:
+		_show_overlay(FIND_MATCH_SCREEN)
+		return
+
 	if show_create_panel:
 		_show_overlay(CREATE_MATCH_SCREEN)
 		return
@@ -1534,6 +1805,7 @@ func _on_leaderboard_completed(
 func _open_timer_panel() -> void:
 	show_timer_panel = true
 	show_tarot_prob_panel = false
+	show_archive_settings = false
 	_render()
 
 
@@ -1545,11 +1817,24 @@ func _close_timer_panel() -> void:
 func _open_tarot_prob_panel() -> void:
 	show_tarot_prob_panel = true
 	show_timer_panel = false
+	show_archive_settings = false
 	_render()
 
 
 func _close_tarot_prob_panel() -> void:
 	show_tarot_prob_panel = false
+	_render()
+
+
+func _open_archive_settings() -> void:
+	show_archive_settings = true
+	show_timer_panel = false
+	show_tarot_prob_panel = false
+	_render()
+
+
+func _close_archive_settings() -> void:
+	show_archive_settings = false
 	_render()
 
 
@@ -1780,6 +2065,7 @@ func _apply_replay_state(index: int) -> void:
 	match_state.pending_action = false
 	match_state.selected_piece_id = ""
 	match_state.special_mode = ""
+	match_state.special_from_hand = false
 	match_state.tarot_pending = {}
 	_render()
 

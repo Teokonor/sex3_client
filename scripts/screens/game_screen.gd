@@ -9,6 +9,14 @@ const HAND_TOP_Y := 16.0
 const HAND_BOTTOM_Y := 492.0
 const HAND_X := 450.0
 const HAND_GAP := 4.0
+const LUNAR_X := 600.0
+const LUNAR_CARD_SIZE := 38.0
+const LUNAR_GAP := 6.0
+const LUNAR_MOON_AREA := 22.0
+const LUNAR_MOON_SIZE := 8.0
+const LUNAR_ELIMINATE_TEXTURE := preload("res://sprites/cards/m_1.png")
+const LUNAR_PROTECT_TEXTURE := preload("res://sprites/cards/m_s.png")
+const LUNAR_MOON_TEXTURE := preload("res://sprites/moon_icon.png")
 
 const PANEL_BG := Color(0.025, 0.075, 0.052, 0.90)
 const PANEL_BORDER := Color(0.68, 0.58, 0.34, 0.85)
@@ -63,8 +71,11 @@ var table_label: Label
 var deck_label: Label
 var hint_label: Label
 var collect_button: Button
+var draw_confirm_button: Button
+var combinations_button: Button
 var skip_button: Button
 var special_random_button: Button
+var special_cancel_button: Button
 var hide_pieces_button: Button
 var action_button: Button
 var debug_tarot_button: Button
@@ -132,6 +143,16 @@ var debug_tarot_mode := false
 var _last_tick_second := -1
 var tarot_wheel_index := -1
 var tarot_tower_point := Vector2i(-1, -1)
+var lunar_mode := "deck"
+var lunar_energy: Dictionary = {}
+var special_from_hand := false
+var phase := "play"
+var draw_options: Dictionary = {}
+var draw_selected: Array = []
+var draw_confirmed := false
+var draw_remaining := 0.0
+var draw_selected_by_side: Dictionary = {}
+var draw_confirmed_by_side: Dictionary = {}
 
 var move_effects: MoveEffects
 
@@ -199,7 +220,13 @@ func _build_hud() -> void:
 	skip_button.pressed.connect(app._on_skip_pressed)
 	skip_button.visible = false
 
-	var combinations_button := _make_button(ui_layer, "КОМБИНАЦИИ", Vector2(28, 506), Vector2(154, 32))
+	draw_confirm_button = _make_button(ui_layer, "✓", Vector2(714, HAND_BOTTOM_Y), Vector2(56, HAND_SIZE))
+	draw_confirm_button.add_theme_font_size_override("font_size", 26)
+	draw_confirm_button.tooltip_text = "Подтвердить выбор"
+	draw_confirm_button.visible = false
+	draw_confirm_button.pressed.connect(app._on_draw_confirm_pressed)
+
+	combinations_button = _make_button(ui_layer, "КОМБИНАЦИИ", Vector2(28, 506), Vector2(154, 32))
 	combinations_button.add_theme_font_size_override("font_size", 10)
 	combinations_button.pressed.connect(app._open_combinations)
 
@@ -208,6 +235,11 @@ func _build_hud() -> void:
 	special_random_button.tooltip_text = "Удалить 3 случайные карты с поля без щитов"
 	special_random_button.visible = false
 	special_random_button.pressed.connect(app._on_random_field_pressed)
+
+	special_cancel_button = _make_button(ui_layer, "ОТМЕНА", Vector2(190, 506), Vector2(130, 32))
+	special_cancel_button.add_theme_font_size_override("font_size", 9)
+	special_cancel_button.visible = false
+	special_cancel_button.pressed.connect(app._on_collect_pressed)
 
 	hide_pieces_button = _make_button(ui_layer, "СКРЫТЬ ФИГУРЫ", Vector2(28, 540), Vector2(154, 30))
 	hide_pieces_button.tooltip_text = "Нажмите и удерживайте, чтобы увидеть карты под фигурами"
@@ -270,6 +302,16 @@ func sync_from(host: Control) -> void:
 	tarot_wheel_index = int(host.match_state.tarot_wheel_index)
 	tarot_tower_point = host.tarot_tower_point
 	rules_expanded = bool(host.rules_expanded)
+	lunar_mode = String(host.match_state.lunar_mode)
+	lunar_energy = host.match_state.lunar_energy
+	special_from_hand = bool(host.match_state.special_from_hand)
+	phase = String(host.match_state.phase)
+	draw_options = host.match_state.draw_options
+	draw_selected = host.match_state.draw_selected
+	draw_confirmed = bool(host.match_state.draw_confirmed)
+	draw_remaining = float(host.match_state.draw_remaining)
+	draw_selected_by_side = host.match_state.draw_selected_by_side
+	draw_confirmed_by_side = host.match_state.draw_confirmed_by_side
 
 
 func render() -> void:
@@ -378,14 +420,14 @@ func _clear(layer: Node) -> void:
 
 func _build_hp_display() -> void:
 	opponent_king_icon = _make_hp_icon(Vector2(340, 0))
-	opponent_castle_icon = _make_hp_icon(Vector2(620, 0))
-	opponent_king_hearts_label = _label(ui_layer, "", Vector2(309, 28), Vector2(90, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
-	opponent_castle_hearts_label = _label(ui_layer, "", Vector2(589, 28), Vector2(90, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
+	opponent_castle_icon = _make_hp_icon(Vector2(392, 0))
+	opponent_king_hearts_label = _label(ui_layer, "", Vector2(303, 28), Vector2(74, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
+	opponent_castle_hearts_label = _label(ui_layer, "", Vector2(355, 28), Vector2(74, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
 
 	own_king_icon = _make_hp_icon(Vector2(340, 488))
-	own_castle_icon = _make_hp_icon(Vector2(620, 488))
-	own_king_hearts_label = _label(ui_layer, "", Vector2(309, 516), Vector2(90, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
-	own_castle_hearts_label = _label(ui_layer, "", Vector2(589, 516), Vector2(90, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
+	own_castle_icon = _make_hp_icon(Vector2(392, 488))
+	own_king_hearts_label = _label(ui_layer, "", Vector2(303, 516), Vector2(74, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
+	own_castle_hearts_label = _label(ui_layer, "", Vector2(355, 516), Vector2(74, 18), 10, HEART_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
 
 	opponent_clock_label = _label(ui_layer, "", Vector2(100, 82), Vector2(70, 20), 15, TEXT_MAIN, HORIZONTAL_ALIGNMENT_RIGHT)
 	own_clock_label = _label(ui_layer, "", Vector2(100, 430), Vector2(70, 20), 15, TEXT_MAIN, HORIZONTAL_ALIGNMENT_RIGHT)
@@ -439,8 +481,8 @@ func _build_rules_panel() -> void:
 		"Ходы по очереди.\n\n"
 		+ "Фигура и пушка ходят на 1 клетку.\n"
 		+ "Карта под фигурой задаёт ход:\n"
-		+ "валет — конь, дама — слон,\n"
-		+ "K — ладья, туз — ферзь.\n\n"
+		+ "валет — конь, дама — ферзь,\n"
+		+ "король — слон, туз — ладья.\n\n"
 		+ "Пушка 2×2 защищает 3 клетки,\n"
 		+ "3×3 — вокруг себя, без поворота.\n"
 		+ "Голубые — ваша защита,\n"
@@ -761,10 +803,106 @@ func _add_shield_icon(holder: Control, center: Vector2) -> void:
 func _render_hands() -> void:
 	_clear(hands_layer)
 
+	if phase == "draw":
+		_draw_draw_options()
+		return
+
 	if opponent_side != "" and not hands.get(opponent_side, []).is_empty():
 		_draw_hand(hands[opponent_side], Vector2(HAND_X, HAND_TOP_Y))
 	if my_side != "":
 		_draw_hand(hands.get(my_side, []), Vector2(HAND_X, HAND_BOTTOM_Y), my_side)
+	if lunar_mode == "hand":
+		if opponent_side != "":
+			_draw_lunar_cards(opponent_side, HAND_TOP_Y, false)
+		if my_side != "":
+			_draw_lunar_cards(my_side, HAND_BOTTOM_Y, true)
+
+
+func _draw_draw_options() -> void:
+	if opponent_side != "":
+		_draw_draw_row(draw_options.get(opponent_side, []), opponent_side, HAND_TOP_Y, false)
+	if my_side != "":
+		var own_cards: Array = draw_options.get(my_side, [])
+		_draw_draw_row(own_cards, my_side, HAND_BOTTOM_Y, true)
+		var total_width := own_cards.size() * HAND_SIZE + maxi(0, own_cards.size() - 1) * HAND_GAP
+		var start_x := 512.0 - total_width * 0.5
+		draw_confirm_button.position = Vector2(start_x + total_width + 12.0, HAND_BOTTOM_Y)
+
+
+func _draw_draw_row(cards: Array, side: String, y: float, own_row: bool) -> void:
+	if cards.is_empty():
+		return
+	var total_width := cards.size() * HAND_SIZE + maxi(0, cards.size() - 1) * HAND_GAP
+	var start_x := 512.0 - total_width * 0.5
+	var can_select: bool = own_row and app.match_state._can_select_draw()
+	for i in range(cards.size()):
+		var position := Vector2(start_x + i * (HAND_SIZE + HAND_GAP), y)
+		var frame := Panel.new()
+		frame.position = position - Vector2(1, 1)
+		frame.size = Vector2(HAND_SIZE + 2.0, HAND_SIZE + 2.0)
+		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		frame.add_theme_stylebox_override("panel", _style_box(Color(0.02, 0.05, 0.035, 0.55), Color(0.80, 0.72, 0.48, 0.55), 1, 5))
+		hands_layer.add_child(frame)
+
+		var texture_rect := TextureRect.new()
+		texture_rect.texture = cards[i]["texture"]
+		texture_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		texture_rect.stretch_mode = TextureRect.STRETCH_SCALE
+		texture_rect.position = position
+		texture_rect.size = Vector2(HAND_SIZE, HAND_SIZE)
+		texture_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hands_layer.add_child(texture_rect)
+
+		var selected: bool = app.match_state._is_draw_selected(side, i)
+		if selected:
+			var glow := ColorRect.new()
+			glow.position = position
+			glow.size = Vector2(HAND_SIZE, HAND_SIZE)
+			glow.color = Color(0.18, 0.90, 0.42, 0.26)
+			glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			hands_layer.add_child(glow)
+			var green_frame := Panel.new()
+			green_frame.position = position - Vector2(2, 2)
+			green_frame.size = Vector2(HAND_SIZE + 4.0, HAND_SIZE + 4.0)
+			green_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			green_frame.add_theme_stylebox_override("panel", _style_box(Color(0, 0, 0, 0), Color(0.35, 0.96, 0.55, 0.98), 3, 7))
+			hands_layer.add_child(green_frame)
+			_add_check_icon(hands_layer, position + Vector2(HAND_SIZE - 11.0, 11.0))
+
+		if can_select:
+			var button := _make_invisible_button(hands_layer, Vector2(HAND_SIZE, HAND_SIZE))
+			button.position = position
+			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			button.pressed.connect(app._on_draw_card_pressed.bind(i))
+
+
+func _add_check_icon(parent: Control, center: Vector2) -> void:
+	var badge := Panel.new()
+	badge.position = center - Vector2(10, 10)
+	badge.size = Vector2(20, 20)
+	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge.add_theme_stylebox_override("panel", _style_box(Color(0.035, 0.16, 0.08, 0.98), Color(0.35, 0.96, 0.55, 0.98), 1, 10))
+	parent.add_child(badge)
+	var check_shadow := Line2D.new()
+	check_shadow.points = PackedVector2Array([
+		center + Vector2(-5.0, 0.0),
+		center + Vector2(-1.5, 4.0),
+		center + Vector2(5.5, -4.5),
+	])
+	check_shadow.width = 4.0
+	check_shadow.default_color = Color(0.02, 0.06, 0.035, 0.85)
+	check_shadow.antialiased = true
+	parent.add_child(check_shadow)
+	var check := Line2D.new()
+	check.points = PackedVector2Array([
+		center + Vector2(-5.0, 0.0),
+		center + Vector2(-1.5, 4.0),
+		center + Vector2(5.5, -4.5),
+	])
+	check.width = 2.2
+	check.default_color = Color(0.82, 1.0, 0.86, 1.0)
+	check.antialiased = true
+	parent.add_child(check)
 
 
 func _draw_hand(cards: Array, origin: Vector2, owner: String = "") -> void:
@@ -812,6 +950,95 @@ func _draw_hand(cards: Array, origin: Vector2, owner: String = "") -> void:
 			button.position = position
 			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 			button.pressed.connect(app._on_hand_card_pressed.bind(i))
+
+
+func _draw_lunar_cards(player: String, hand_top_y: float, clickable: bool) -> void:
+	var energy := int(lunar_energy.get(player, 0))
+	var cards_top := hand_top_y + LUNAR_MOON_AREA
+	var entries := [
+		["eliminate", LUNAR_ELIMINATE_TEXTURE],
+		["protect", LUNAR_PROTECT_TEXTURE],
+	]
+	for i in range(entries.size()):
+		var kind := String(entries[i][0])
+		var texture: Texture2D = entries[i][1]
+		var card_x := LUNAR_X + i * (LUNAR_CARD_SIZE + LUNAR_GAP)
+		var icon := TextureRect.new()
+		icon.texture = texture
+		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		icon.position = Vector2(card_x, cards_top)
+		icon.size = Vector2(LUNAR_CARD_SIZE, LUNAR_CARD_SIZE)
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		icon.modulate = Color(0.42, 0.42, 0.42, 0.9) if energy <= 0 else Color.WHITE
+		hands_layer.add_child(icon)
+
+		if clickable and energy > 0:
+			if special_from_hand and special_mode == kind:
+				var frame := Panel.new()
+				frame.position = Vector2(card_x - 2.0, cards_top - 2.0)
+				frame.size = Vector2(LUNAR_CARD_SIZE + 4.0, LUNAR_CARD_SIZE + 4.0)
+				frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				frame.add_theme_stylebox_override(
+					"panel",
+					_style_box(Color(0, 0, 0, 0), GOLD, 2, 6)
+				)
+				hands_layer.add_child(frame)
+			var button := _make_invisible_button(
+				hands_layer, Vector2(LUNAR_CARD_SIZE, LUNAR_CARD_SIZE)
+			)
+			button.position = Vector2(card_x, cards_top)
+			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			button.pressed.connect(app._on_lunar_card_pressed.bind(kind))
+
+	_draw_lunar_moons(energy, hand_top_y, clickable)
+
+
+func _draw_lunar_moons(energy: int, hand_top_y: float, clickable: bool) -> void:
+	var total := clampi(energy, 0, 20)
+	if total <= 0:
+		return
+	var per_row := 10
+	var gap := 1.0
+	var area_width := 2.0 * LUNAR_CARD_SIZE + LUNAR_GAP
+	var rows := ceili(float(total) / float(per_row))
+	var total_height := rows * LUNAR_MOON_SIZE + (rows - 1) * gap
+	var start_y := hand_top_y + (LUNAR_MOON_AREA - total_height) * 0.5
+	var preview_spend := (
+		clickable
+		and special_from_hand
+		and not special_mode.is_empty()
+	)
+	for index in range(total):
+		var row := int(index / float(per_row))
+		var col := index % per_row
+		var row_count := mini(per_row, total - row * per_row)
+		var row_width := row_count * LUNAR_MOON_SIZE + (row_count - 1) * gap
+		var row_x := LUNAR_X + (area_width - row_width) * 0.5
+		var moon_pos := Vector2(
+			row_x + col * (LUNAR_MOON_SIZE + gap),
+			start_y + row * (LUNAR_MOON_SIZE + gap)
+		)
+		var crossed := preview_spend and index == total - 1
+		var moon := TextureRect.new()
+		moon.texture = LUNAR_MOON_TEXTURE
+		moon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		moon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		moon.position = moon_pos
+		moon.size = Vector2(LUNAR_MOON_SIZE, LUNAR_MOON_SIZE)
+		moon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		moon.modulate = Color(1, 1, 1, 0.35) if crossed else Color.WHITE
+		hands_layer.add_child(moon)
+		if crossed:
+			var slash := Line2D.new()
+			slash.points = PackedVector2Array([
+				moon_pos + Vector2(1, 1),
+				moon_pos + Vector2(LUNAR_MOON_SIZE - 1, LUNAR_MOON_SIZE - 1),
+			])
+			slash.width = 1.5
+			slash.default_color = Color(0.9, 0.3, 0.25, 0.95)
+			slash.antialiased = true
+			hands_layer.add_child(slash)
 
 
 func _render_walls() -> void:
@@ -1076,32 +1303,46 @@ func _update_status() -> void:
 	_update_player_labels()
 
 	if replay_mode:
-		turn_label.text = "ПОВТОР"
-		turn_label.add_theme_color_override("font_color", GOLD)
-		hint_label.text = "Ход %d из %d" % [replay_index, maxi(0, replay_states.size() - 1)]
-		if game_over and not result.is_empty():
-			var replay_winner := String(result.get("winner", ""))
-			if replay_winner == my_side:
-				hint_label.text += " · победа " + my_nickname
-			elif replay_winner == opponent_side:
-				hint_label.text += " · победа " + opponent_nickname
-			elif replay_winner == "draw":
-				hint_label.text += " · ничья"
-		var filled_replay := 0
-		for card in community:
-			if card != null:
-				filled_replay += 1
-		table_label.text = "Общие карты: %d / %d" % [filled_replay, community_slots]
-		deck_label.text = "В колоде: %d · сброс: %d" % [deck_count, discard_count]
+		draw_confirm_button.visible = false
+		combinations_button.visible = phase != "draw"
+		if phase == "draw":
+			turn_label.text = "ВЫБОР КАРТ"
+			turn_label.add_theme_color_override("font_color", GOLD)
+			hint_label.text = "Повтор: выбор карт · шаг %d из %d" % [replay_index, maxi(0, replay_states.size() - 1)]
+			table_label.text = "Таймер выбора: %s" % _format_clock(draw_remaining)
+			deck_label.text = "Выбрано карт: %d / 2" % app.match_state._draw_selection_for(my_side).size()
+		else:
+			turn_label.text = "ПОВТОР"
+			turn_label.add_theme_color_override("font_color", GOLD)
+			hint_label.text = "Ход %d из %d" % [replay_index, maxi(0, replay_states.size() - 1)]
+			if game_over and not result.is_empty():
+				var replay_winner := String(result.get("winner", ""))
+				if replay_winner == my_side:
+					hint_label.text += " · победа " + my_nickname
+				elif replay_winner == opponent_side:
+					hint_label.text += " · победа " + opponent_nickname
+				elif replay_winner == "draw":
+					hint_label.text += " · ничья"
+			var filled_replay := 0
+			for card in community:
+				if card != null:
+					filled_replay += 1
+			table_label.text = "Общие карты: %d / %d" % [filled_replay, community_slots]
+			deck_label.text = "В колоде: %d · сброс: %d" % [deck_count, discard_count]
 		collect_button.visible = false
 		skip_button.visible = false
 		special_random_button.visible = false
+		special_cancel_button.visible = false
 		action_button.visible = false
 		debug_tarot_button.visible = false
-		hide_pieces_button.visible = true
+		hide_pieces_button.visible = phase != "draw"
 		return
 
+	draw_confirm_button.visible = false
+	combinations_button.visible = true
+	hide_pieces_button.visible = true
 	collect_button.visible = true
+	special_cancel_button.visible = false
 
 	match network_state:
 		"idle":
@@ -1142,6 +1383,30 @@ func _update_status() -> void:
 						hint_label.text = "Комбинации обоих игроков равны."
 				else:
 					hint_label.text = "Победная комбинация: " + String(result.get("winner_name", "")) + "."
+			elif phase == "draw":
+				turn_label.text = "ВЫБОР КАРТ"
+				turn_label.add_theme_color_override("font_color", GOLD)
+				if pending_action:
+					hint_label.text = "Подтверждаем выбор..."
+				elif draw_confirmed:
+					hint_label.text = "Выбор подтверждён. Ожидаем соперника."
+				elif draw_selected.size() == 2:
+					hint_label.text = "Нажмите галочку, чтобы подтвердить выбор, или снимите выбор карты."
+				else:
+					hint_label.text = "Выберите две карты из своего списка. Можно выбрать не более двух."
+				table_label.text = "Таймер выбора: %s" % _format_clock(draw_remaining)
+				deck_label.text = "Выбрано карт: %d / 2" % draw_selected.size()
+				collect_button.visible = false
+				skip_button.visible = false
+				special_random_button.visible = false
+				special_cancel_button.visible = false
+				action_button.visible = false
+				debug_tarot_button.visible = false
+				hide_pieces_button.visible = false
+				combinations_button.visible = false
+				draw_confirm_button.visible = true
+				draw_confirm_button.disabled = not app.match_state._can_confirm_draw()
+				return
 			else:
 				if current_player == my_side:
 					turn_label.text = "ВАШ ХОД"
@@ -1191,6 +1456,8 @@ func _update_status() -> void:
 
 	var king_card = app.match_state._card_under_piece(my_side + "_king")
 	var tarot_ready := king_card != null and String(king_card.get("kind", "card")) == "tarot"
+	var hand_special := special_from_hand and not special_mode.is_empty()
+	collect_button.visible = not hand_special
 	collect_button.text = (
 		"ОТМЕНА"
 		if not special_mode.is_empty()
@@ -1201,6 +1468,11 @@ func _update_status() -> void:
 		or (special_mode.is_empty() and not app.match_state._can_collect_for(my_side))
 	)
 	skip_button.visible = app.match_state._can_interact() and not app.match_state._has_any_action(my_side)
+	special_cancel_button.visible = hand_special and app.match_state._can_interact()
+	if special_mode == "eliminate":
+		special_random_button.position = Vector2(190, 468) if hand_special else Vector2(190, 506)
+	else:
+		special_random_button.position = Vector2(190, 506)
 	special_random_button.visible = (
 		special_mode == "eliminate"
 		and app.match_state._can_interact()
@@ -1211,7 +1483,7 @@ func _update_status() -> void:
 		if network_state == "playing" and not game_over
 		else "НОВАЯ ИГРА"
 	)
-	action_button.visible = network_state == "playing"
+	action_button.visible = network_state == "playing" and not game_over
 	debug_tarot_button.visible = (
 		network_state == "playing"
 		and not game_over
@@ -1225,6 +1497,12 @@ func _update_player_labels() -> void:
 		opponent_info_label.text = "СОПЕРНИК"
 		own_hand_label.add_theme_color_override("font_color", TEXT_DIM)
 		opponent_info_label.add_theme_color_override("font_color", TEXT_DIM)
+		return
+	if phase == "draw":
+		own_hand_label.text = "ВАШ ВЫБОР"
+		opponent_info_label.text = "ВЫБОР СОПЕРНИКА"
+		own_hand_label.add_theme_color_override("font_color", PLAYER_COLORS[my_side])
+		opponent_info_label.add_theme_color_override("font_color", PLAYER_COLORS.get(opponent_side, TEXT_DIM))
 		return
 
 	own_hand_label.text = "%s (%d)" % [
@@ -1269,16 +1547,30 @@ func _movement_hint(piece_id: String) -> String:	match app.match_state._movement
 		"knight":
 			return "Валет: ход коня."
 		"bishop":
-			return "Дама: ход слона."
+			return "Король: ход слона."
 		"rook":
-			return "K: ход ладьи."
+			return "Туз: ход ладьи."
 		"queen":
-			return "Туз: ход ферзя."
+			return "Дама: ход ферзя."
 		_:
 			return "Соседняя клетка."
 
 
 func _update_hearts() -> void:
+	if phase == "draw":
+		for icon in [opponent_king_icon, opponent_castle_icon, own_king_icon, own_castle_icon]:
+			if icon != null:
+				icon.visible = false
+		for hearts_label in [
+			opponent_king_hearts_label,
+			opponent_castle_hearts_label,
+			own_king_hearts_label,
+			own_castle_hearts_label,
+		]:
+			if hearts_label != null:
+				hearts_label.text = ""
+		_update_clock_labels()
+		return
 	_update_hp_group(
 		opponent_side,
 		opponent_king_icon,
@@ -1309,10 +1601,16 @@ func _format_clock(seconds: float) -> String:
 func _update_clock_labels() -> void:
 	if own_clock_label == null or opponent_clock_label == null:
 		return
+	var draw_phase := phase == "draw"
+	own_clock_label.visible = not draw_phase
+	opponent_clock_label.visible = not draw_phase
 	if my_side.is_empty():
 		_last_tick_second = -1
 		own_clock_label.text = ""
 		opponent_clock_label.text = ""
+		return
+	if draw_phase:
+		_maybe_play_clock_tick()
 		return
 	own_clock_label.text = _format_clock(float(clock_remaining.get(my_side, 0.0)))
 	opponent_clock_label.text = _format_clock(float(clock_remaining.get(opponent_side, 0.0)))
@@ -1331,7 +1629,11 @@ func _maybe_play_clock_tick() -> void:
 	if game_over or replay_mode or network_state != "playing":
 		_last_tick_second = -1
 		return
-	var remaining := float(clock_remaining.get(my_side, 0.0))
+	var remaining := (
+		float(draw_remaining)
+		if phase == "draw"
+		else float(clock_remaining.get(my_side, 0.0))
+	)
 	if remaining <= 0.0 or remaining > 10.0:
 		_last_tick_second = -1
 		return

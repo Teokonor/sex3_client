@@ -6,7 +6,7 @@ const SETTINGS_PATH := "user://settings.cfg"
 var game_settings := {"refill_mode": "immediate"}
 var refill_mode := "immediate"
 var refill_delay_choice := 4
-var damage_mode := "move"
+var damage_mode := "action"
 var board_size_choice := 5
 var community_slots_choice := 5
 var cannon_range_choice := 2
@@ -23,7 +23,11 @@ var clock_control_bonus := 400
 var eliminate_count_choice := 8
 var protect_count_choice := 8
 var king_hp_choice := 2
-var castle_hp_choice := 5
+var castle_hp_choice := -1
+var lunar_cards_mode := "deck"
+var lunar_energy := 4
+var hand_mode := "holdem"
+var draw_choice_count := 4
 
 
 func load_game() -> void:
@@ -38,10 +42,10 @@ func load_game() -> void:
 		var saved_king := int(config.get_value("game", "king_hp", 2))
 		if saved_king != -1 and (saved_king < 1 or saved_king > 10):
 			saved_king = 2
-		var saved_castle := int(config.get_value("game", "castle_hp", 5))
+		var saved_castle := int(config.get_value("game", "castle_hp", -1))
 		if saved_castle != -1 and (saved_castle < 1 or saved_castle > 10):
-			saved_castle = 5
-		var saved_damage := String(config.get_value("game", "damage_mode", "move"))
+			saved_castle = -1
+		var saved_damage := String(config.get_value("game", "damage_mode", "action"))
 		if saved_damage in ["move", "action", "both"]:
 			game_settings["damage_mode"] = saved_damage
 		var saved_board := int(config.get_value("game", "board_size", 5))
@@ -75,6 +79,17 @@ func load_game() -> void:
 		saved_control_move = clamp(saved_control_move, 1, 100)
 		var saved_control_bonus := int(config.get_value("game", "clock_control_bonus", 400))
 		saved_control_bonus = clamp(saved_control_bonus, 0, 3600)
+		var saved_lunar_mode := String(config.get_value("game", "lunar_cards_mode", "deck"))
+		if saved_lunar_mode not in ["deck", "hand"]:
+			saved_lunar_mode = "deck"
+		var saved_lunar_energy := int(config.get_value("game", "lunar_energy", 4))
+		saved_lunar_energy = clampi(saved_lunar_energy, 0, 20)
+		var saved_hand_mode := String(config.get_value("game", "hand_mode", "holdem"))
+		if saved_hand_mode not in ["holdem", "draw"]:
+			saved_hand_mode = "holdem"
+		var saved_draw_count := int(config.get_value("game", "draw_choice_count", 4))
+		if saved_draw_count not in [3, 4, 5, 6]:
+			saved_draw_count = 4
 		game_settings["king_hp"] = saved_king
 		game_settings["castle_hp"] = saved_castle
 		game_settings["board_size"] = saved_board
@@ -92,12 +107,16 @@ func load_game() -> void:
 		game_settings["clock_control_enabled"] = saved_control
 		game_settings["clock_control_move"] = saved_control_move
 		game_settings["clock_control_bonus"] = saved_control_bonus
+		game_settings["lunar_cards_mode"] = saved_lunar_mode
+		game_settings["lunar_energy"] = saved_lunar_energy
+		game_settings["hand_mode"] = saved_hand_mode
+		game_settings["draw_choice_count"] = saved_draw_count
 
 	refill_mode = String(game_settings["refill_mode"])
-	refill_delay_choice = int(game_settings.get("refill_delay", 1))
+	refill_delay_choice = int(game_settings.get("refill_delay", 4))
 	king_hp_choice = int(game_settings.get("king_hp", 2))
-	castle_hp_choice = int(game_settings.get("castle_hp", 5))
-	damage_mode = String(game_settings.get("damage_mode", "move"))
+	castle_hp_choice = int(game_settings.get("castle_hp", -1))
+	damage_mode = String(game_settings.get("damage_mode", "action"))
 	board_size_choice = int(game_settings.get("board_size", 5))
 	community_slots_choice = int(game_settings.get("community_slots", 5))
 	cannon_range_choice = int(game_settings.get("cannon_range", 2))
@@ -121,6 +140,16 @@ func load_game() -> void:
 	clock_control_enabled = bool(game_settings.get("clock_control_enabled", false))
 	clock_control_move = int(game_settings.get("clock_control_move", 40))
 	clock_control_bonus = int(game_settings.get("clock_control_bonus", 400))
+	lunar_cards_mode = String(game_settings.get("lunar_cards_mode", "deck"))
+	if lunar_cards_mode not in ["deck", "hand"]:
+		lunar_cards_mode = "deck"
+	lunar_energy = clampi(int(game_settings.get("lunar_energy", 4)), 0, 20)
+	hand_mode = String(game_settings.get("hand_mode", "holdem"))
+	if hand_mode not in ["holdem", "draw"]:
+		hand_mode = "holdem"
+	draw_choice_count = int(game_settings.get("draw_choice_count", 4))
+	if draw_choice_count not in [3, 4, 5, 6]:
+		draw_choice_count = 4
 
 
 func save_game() -> void:
@@ -172,6 +201,10 @@ func update_game_settings() -> void:
 	game_settings["protect_count"] = protect_count_choice
 	game_settings["king_hp"] = king_hp_choice
 	game_settings["castle_hp"] = castle_hp_choice
+	game_settings["lunar_cards_mode"] = lunar_cards_mode
+	game_settings["lunar_energy"] = lunar_energy
+	game_settings["hand_mode"] = hand_mode
+	game_settings["draw_choice_count"] = draw_choice_count
 
 
 func match_request() -> Dictionary:
@@ -198,11 +231,17 @@ func match_request() -> Dictionary:
 			"protect_count": protect_count_choice,
 			"king_hp": null if king_hp_choice == -1 else king_hp_choice,
 			"castle_hp": null if castle_hp_choice == -1 else castle_hp_choice,
+			"lunar_cards_mode": lunar_cards_mode,
+			"lunar_energy": lunar_energy,
+			"hand_mode": hand_mode,
+			"draw_choice_count": draw_choice_count,
 		},
 	}
 
 
 func main_deck_count() -> int:
+	if lunar_cards_mode == "hand":
+		return 52
 	return 52 + eliminate_count_choice + protect_count_choice
 
 
