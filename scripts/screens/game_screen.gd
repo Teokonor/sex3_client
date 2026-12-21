@@ -63,6 +63,7 @@ var pieces_layer: Control
 var animation_layer: Control
 var walls_layer: Control
 var help_layer: Control
+var tarot_actions_layer: Control
 var ui_layer: Control
 var rules_layer: Control
 
@@ -178,11 +179,13 @@ func _build_piece_material() -> void:
 func _build_layers() -> void:
 	board_layer = _make_full_layer("BoardLayer")
 	slots_layer = _make_full_layer("SlotsLayer")
+	# Кнопки-вопросики таро выше карт поля, но ниже фигур и кнопок поворота пушки.
+	help_layer = _make_full_layer("HelpLayer")
 	hands_layer = _make_full_layer("HandsLayer")
 	pieces_layer = _make_full_layer("PiecesLayer")
 	animation_layer = _make_full_layer("AnimationLayer")
 	walls_layer = _make_full_layer("WallsLayer")
-	help_layer = _make_full_layer("HelpLayer")
+	tarot_actions_layer = _make_full_layer("TarotActionsLayer")
 	ui_layer = _make_full_layer("UILayer")
 	rules_layer = _make_full_layer("RulesLayer")
 
@@ -321,6 +324,7 @@ func render() -> void:
 	_render_pieces()
 	_render_walls()
 	_render_tarot_help_buttons()
+	_render_tarot_actions()
 	_update_status()
 	move_effects.start_pending()
 
@@ -348,6 +352,7 @@ func clear_layers() -> void:
 	_clear(pieces_layer)
 	_clear(walls_layer)
 	_clear(help_layer)
+	_clear(tarot_actions_layer)
 
 
 func cancel_moves() -> void:
@@ -944,7 +949,7 @@ func _draw_hand(cards: Array, origin: Vector2, owner: String = "") -> void:
 				selected.position = position - Vector2(2, 2)
 				selected.size = Vector2(HAND_SIZE + 4.0, HAND_SIZE + 4.0)
 				selected.mouse_filter = Control.MOUSE_FILTER_IGNORE
-				selected.add_theme_stylebox_override("panel", _style_box(Color(0, 0, 0, 0), GOLD, 3, 6))
+				selected.add_theme_stylebox_override("panel", _style_box(Color(0.58, 0.35, 1.0, 0.14), Color(0.76, 0.55, 1.0, 0.98), 3, 6))
 				hands_layer.add_child(selected)
 			var button := _make_invisible_button(hands_layer, Vector2(HAND_SIZE, HAND_SIZE))
 			button.position = position
@@ -1138,6 +1143,80 @@ func _add_tarot_help_button(position: Vector2, tarot_id: String) -> void:
 	button.add_theme_stylebox_override("normal", _style_box(Color(0.10, 0.05, 0.18, 0.98), Color(0.82, 0.64, 1.0, 0.98), 1, 8))
 	button.add_theme_stylebox_override("hover", _style_box(Color(0.20, 0.10, 0.32, 1.0), GOLD, 2, 8))
 	button.pressed.connect(app._show_tarot_help.bind(tarot_id))
+
+
+func _render_tarot_actions() -> void:
+	_clear(tarot_actions_layer)
+	if app.match_state.tarot_pending.is_empty() or app.match_state._tarot_effect() != "strength":
+		return
+	if not app.match_state._can_choose_tarot():
+		return
+	var cell_px: float = app._board_cell_size()
+	for y in range(board_size):
+		for x in range(board_size):
+			var cell := Vector2i(x, y)
+			if not app.match_state._is_tarot_board_target(cell):
+				continue
+			var shown: Vector2i = app.match_state._display_cell(cell)
+			var cell_pos := BOARD_RECT.position + Vector2(shown.x * cell_px, shown.y * cell_px)
+			var inset := 1.5
+			_add_strength_buttons(
+				cell_pos + Vector2(inset, inset),
+				Vector2(cell_px - inset * 2.0, cell_px - inset * 2.0),
+				"board",
+				cell
+			)
+
+	var slot_size := _community_slot_size()
+	var slot_gap := _community_slot_gap()
+	for index in range(community_slots):
+		if not app.match_state._is_tarot_slot_target(index):
+			continue
+		var slot_pos := Vector2(SLOT_X, SLOT_Y + index * (slot_size + slot_gap))
+		_add_strength_buttons(
+			slot_pos + Vector2(2, 2),
+			Vector2(slot_size - 4.0, slot_size - 4.0),
+			"community",
+			index
+		)
+
+
+func _add_strength_buttons(
+	card_pos: Vector2,
+	card_size: Vector2,
+	target_kind: String,
+	value
+) -> void:
+	var button_h := clampf(card_size.y * 0.27, 15.0, 20.0)
+	var button_w := clampf((card_size.x - 6.0) * 0.5, 18.0, 30.0)
+	var gap := 2.0
+	var total_w := button_w * 2.0 + gap
+	var start_x := card_pos.x + (card_size.x - total_w) * 0.5
+	var button_y := card_pos.y + card_size.y - button_h - 3.0
+	for delta_value in [-1, 1]:
+		var delta := int(delta_value)
+		var column := 0 if delta < 0 else 1
+		var label_text := "−1" if delta < 0 else "+1"
+		var adjust := _make_button(
+			tarot_actions_layer,
+			label_text,
+			Vector2(start_x + column * (button_w + gap), button_y),
+			Vector2(button_w, button_h)
+		)
+		adjust.add_theme_font_size_override("font_size", 9 if button_h >= 17.0 else 8)
+		adjust.tooltip_text = (
+			"Уменьшить номинал на 1" if delta < 0 else "Увеличить номинал на 1"
+		)
+		adjust.add_theme_color_override("font_color", Color(1.0, 0.96, 0.78))
+		adjust.add_theme_stylebox_override(
+			"normal",
+			_style_box(Color(0.12, 0.07, 0.20, 0.96), Color(0.76, 0.55, 1.0, 0.95), 1, 5)
+		)
+		adjust.add_theme_stylebox_override(
+			"hover",
+			_style_box(Color(0.22, 0.12, 0.34, 1.0), GOLD, 2, 5)
+		)
+		adjust.pressed.connect(app._on_strength_adjust.bind(delta, target_kind, value))
 
 
 func _render_pieces() -> void:
@@ -1522,23 +1601,25 @@ func _tarot_pending_hint() -> String:
 		"chariot":
 			return "Таро: выберите свободную клетку."
 		"strength":
-			if app.match_state.tarot_strength_delta == 0:
-				return "Таро: выберите повышение или понижение номинала."
-			return "Таро: выберите карту на поле или слева."
+			return "Strength: нажмите −1 или +1 на нужной карте."
 		"wheel":
 			if tarot_wheel_index < 0:
-				return "Таро: выберите подсвеченную карту в руке."
-			return "Таро: выберите карту на поле."
+				return "Wheel of Fortune: выберите подсвеченную карту в руке."
+			return "Wheel of Fortune: выберите подсвеченную карту на поле."
 		"sun":
 			if String(app.match_state.tarot_sun_suit).is_empty():
-				return "Таро: выберите новую масть."
-			return "Таро: выберите карту слева."
+				return "The Sun: выберите новую масть."
+			return "The Sun: выберите карту слева."
 		"devil":
 			return "Таро: выберите масть и номинал."
 		"tower":
 			if tarot_tower_point.x < 0:
-				return "Таро: выберите центр стенки."
-			return "Таро: поверните стенку и нажмите галочку."
+				return "The Tower: выберите точку между клетками."
+			return "The Tower: поверните стенку и нажмите галочку."
+		"hanged_man":
+			if tarot_tower_point.x < 0:
+				return "The Hanged Man: выберите точку между клетками."
+			return "The Hanged Man: нажмите галочку, чтобы оградить область 2×2."
 		_:
 			return "Выберите цель для эффекта таро."
 
@@ -1610,6 +1691,8 @@ func _update_clock_labels() -> void:
 		opponent_clock_label.text = ""
 		return
 	if draw_phase:
+		if table_label != null:
+			table_label.text = "Таймер выбора: %s" % _format_clock(draw_remaining)
 		_maybe_play_clock_tick()
 		return
 	own_clock_label.text = _format_clock(float(clock_remaining.get(my_side, 0.0)))

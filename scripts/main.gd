@@ -23,7 +23,6 @@ const TAROT_PROBABILITY_SCREEN := preload("res://scenes/screens/tarot_probabilit
 const REPLAY_BROWSER_SCREEN := preload("res://scenes/screens/replay_browser_screen.tscn")
 const REPLAY_RULES_SCREEN := preload("res://scenes/screens/replay_rules_screen.tscn")
 const REPLAY_CONTROLS_SCREEN := preload("res://scenes/screens/replay_controls_screen.tscn")
-const STRENGTH_CHOICE_SCREEN := preload("res://scenes/screens/strength_choice_screen.tscn")
 const SUN_SUIT_SCREEN := preload("res://scenes/screens/sun_suit_screen.tscn")
 
 const EXIT_CONFIRM_OVERLAY := preload("res://scenes/overlays/exit_confirm.tscn")
@@ -96,6 +95,9 @@ var replay_data: Dictionary = {}
 var replay_rules_visible := false
 var replay_rules_text := ""
 var replay_view_side := "white"
+var replay_playing := false
+var replay_speed := 0.5
+var replay_autoplay_elapsed := 0.0
 var replay_year_option: OptionButton
 var replay_month_option: OptionButton
 var replay_day_option: OptionButton
@@ -172,6 +174,7 @@ func _center_window() -> void:
 func _process(delta: float) -> void:
 	_poll_network()
 	_poll_replay_socket()
+	_update_replay_autoplay(delta)
 	game_screen.update(delta)
 
 
@@ -1019,12 +1022,6 @@ func _on_slot_pressed(index: int) -> void:
 				"slot": index,
 				"suit": match_state.tarot_sun_suit,
 			})
-		elif effect == "strength":
-			_send_tarot_choice({
-				"target": "community",
-				"slot": index,
-				"delta": match_state.tarot_strength_delta,
-			})
 		return
 
 	if not match_state._can_interact() or match_state.special_mode.is_empty():
@@ -1504,16 +1501,30 @@ func _handle_tarot_board_cell(cell: Vector2i) -> void:
 	var effect := match_state._tarot_effect()
 	if effect == "chariot":
 		_send_tarot_choice({"cell": [cell.x, cell.y]})
-	elif effect == "strength":
-		_send_tarot_choice({
-			"target": "board",
-			"cell": [cell.x, cell.y],
-			"delta": match_state.tarot_strength_delta,
-		})
 	elif effect == "wheel" and match_state.tarot_wheel_index >= 0:
 		_send_tarot_choice({
 			"index": match_state.tarot_wheel_index,
 			"cell": [cell.x, cell.y],
+		})
+
+
+func _on_strength_adjust(delta: int, target_kind: String, value) -> void:
+	if delta != 1 and delta != -1:
+		return
+	if match_state.tarot_pending.is_empty() or match_state._tarot_effect() != "strength":
+		return
+	if target_kind == "board":
+		var cell: Vector2i = value
+		_send_tarot_choice({
+			"target": "board",
+			"cell": [cell.x, cell.y],
+			"delta": delta,
+		})
+	elif target_kind == "community":
+		_send_tarot_choice({
+			"target": "community",
+			"slot": int(value),
+			"delta": delta,
 		})
 
 
@@ -1665,10 +1676,6 @@ func _render_overlay() -> void:
 		_show_overlay(DEBUG_TAROT_SCREEN)
 		return
 
-	if not match_state.tarot_pending.is_empty() and match_state._tarot_effect() == "strength" and match_state.tarot_strength_delta == 0:
-		_show_overlay(STRENGTH_CHOICE_SCREEN)
-		return
-
 	if not match_state.tarot_pending.is_empty() and match_state._tarot_effect() == "sun" and match_state.tarot_sun_suit.is_empty():
 		_show_overlay(SUN_SUIT_SCREEN)
 		return
@@ -1677,7 +1684,7 @@ func _render_overlay() -> void:
 		_show_overlay(DEVIL_OVERLAY)
 		return
 
-	if not match_state.tarot_pending.is_empty() and match_state._tarot_effect() == "tower":
+	if not match_state.tarot_pending.is_empty() and match_state._tarot_effect() in ["tower", "hanged_man"]:
 		_show_overlay(TOWER_OVERLAY)
 		return
 
@@ -1851,13 +1858,6 @@ func _on_debug_tarot_choice(tarot_id: String) -> void:
 	_render()
 
 
-func _on_strength_delta(delta: int) -> void:
-	if delta != 1 and delta != -1:
-		return
-	match_state.tarot_strength_delta = delta
-	_render()
-
-
 func _on_sun_suit(suit: String) -> void:
 	if suit not in ["c", "d", "h", "s"]:
 		return
@@ -1894,6 +1894,8 @@ func _on_tower_point_pressed(point: Vector2i) -> void:
 
 
 func _on_tower_rotate_pressed() -> void:
+	if match_state._tarot_effect() == "hanged_man":
+		return
 	tarot_tower_orientation = (
 		"horizontal" if tarot_tower_orientation == "vertical" else "vertical"
 	)
@@ -1902,6 +1904,11 @@ func _on_tower_rotate_pressed() -> void:
 
 func _on_tower_confirm_pressed() -> void:
 	if tarot_tower_point.x < 0:
+		return
+	if match_state._tarot_effect() == "hanged_man":
+		_send_tarot_choice({
+			"point": [tarot_tower_point.x, tarot_tower_point.y],
+		})
 		return
 	_send_tarot_choice({
 		"point": [tarot_tower_point.x, tarot_tower_point.y],
@@ -2036,6 +2043,9 @@ func _begin_replay(data: Dictionary) -> void:
 	match_state.replay_states = states
 	match_state.replay_index = 0
 	replay_view_side = "white"
+	replay_playing = false
+	replay_speed = 0.5
+	replay_autoplay_elapsed = 0.0
 	replay_rules_text = String(data.get("rules_text", "Правила партии не сохранены."))
 	replay_browser_open = false
 	match_state.replay_mode = true
@@ -2071,16 +2081,60 @@ func _apply_replay_state(index: int) -> void:
 
 
 func _replay_step(step: int) -> void:
-	_apply_replay_state(match_state.replay_index + step)
+	if match_state.replay_states.is_empty():
+		return
+	var last_index := match_state.replay_states.size() - 1
+	var next_index := clampi(match_state.replay_index + step, 0, last_index)
+	replay_autoplay_elapsed = 0.0
+	if next_index >= last_index:
+		replay_playing = false
+	_apply_replay_state(next_index)
+
+
+func _toggle_replay_autoplay() -> void:
+	if match_state.replay_states.is_empty():
+		return
+	if replay_playing:
+		replay_playing = false
+		replay_autoplay_elapsed = 0.0
+		_render()
+		return
+	var last_index := match_state.replay_states.size() - 1
+	replay_autoplay_elapsed = 0.0
+	replay_playing = true
+	if match_state.replay_index >= last_index:
+		_apply_replay_state(0)
+	else:
+		_render()
+
+
+func _update_replay_autoplay(delta: float) -> void:
+	if not match_state.replay_mode or not replay_playing:
+		return
+	if replay_rules_visible or match_state.replay_states.is_empty():
+		return
+	replay_autoplay_elapsed += delta
+	if replay_autoplay_elapsed < replay_speed:
+		return
+	var last_index := match_state.replay_states.size() - 1
+	var next_index := mini(match_state.replay_index + 1, last_index)
+	replay_autoplay_elapsed = 0.0
+	if next_index >= last_index:
+		replay_playing = false
+	_apply_replay_state(next_index)
 
 
 func _toggle_replay_side() -> void:
 	replay_view_side = "black" if replay_view_side == "white" else "white"
+	replay_autoplay_elapsed = 0.0
 	_apply_replay_state(match_state.replay_index)
 
 
 func _close_replay() -> void:
 	match_state.replay_mode = false
+	replay_playing = false
+	replay_autoplay_elapsed = 0.0
+	replay_speed = 0.5
 	replay_rules_visible = false
 	replay_view_side = "white"
 	replay_data = {}

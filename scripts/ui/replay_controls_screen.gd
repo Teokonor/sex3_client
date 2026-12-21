@@ -7,6 +7,7 @@ const TEXT_DIM := UiTheme.TEXT_DIM
 const GOLD := UiTheme.GOLD
 
 var overlay_layer: Control
+var speed_value_label: Label
 
 
 func _build() -> void:
@@ -46,6 +47,13 @@ func _style_box(
 	return UiFactory.style_box(bg, border, border_width, radius)
 
 
+func _on_speed_changed(value: float) -> void:
+	app.replay_speed = clampf(value, 0.1, 2.0)
+	app.replay_autoplay_elapsed = 0.0
+	if speed_value_label != null:
+		speed_value_label.text = "%.1f с" % app.replay_speed
+
+
 func _draw_replay_controls() -> void:
 	var strip := ColorRect.new()
 	strip.position = Vector2(758, 402)
@@ -56,21 +64,58 @@ func _draw_replay_controls() -> void:
 	_label(
 		overlay_layer,
 		"ПОВТОР · ход %d из %d" % [app.match_state.replay_index, maxi(0, app.match_state.replay_states.size() - 1)],
-		Vector2(758, 408),
-		Vector2(244, 24),
-		14,
+		Vector2(758, 403),
+		Vector2(244, 20),
+		13,
 		GOLD,
 		HORIZONTAL_ALIGNMENT_CENTER
 	)
-	var rotate := _make_button(overlay_layer, "ПОВЕРНУТЬ ДОСКУ", Vector2(758, 438), Vector2(244, 30))
-	rotate.add_theme_font_size_override("font_size", 11)
+	var rotate := _make_button(overlay_layer, "ПОВЕРНУТЬ ДОСКУ", Vector2(758, 424), Vector2(244, 26))
+	rotate.add_theme_font_size_override("font_size", 10)
 	rotate.pressed.connect(app._toggle_replay_side)
-	var back := _make_button(overlay_layer, "<<", Vector2(768, 488), Vector2(100, 52))
-	back.add_theme_font_size_override("font_size", 26)
+
+	_label(
+		overlay_layer,
+		"СКОРОСТЬ",
+		Vector2(766, 452),
+		Vector2(120, 14),
+		9,
+		TEXT_DIM
+	)
+	speed_value_label = _label(
+		overlay_layer,
+		"%.1f с" % float(app.replay_speed),
+		Vector2(906, 452),
+		Vector2(70, 14),
+		9,
+		GOLD,
+		HORIZONTAL_ALIGNMENT_RIGHT
+	)
+	var speed_slider := HSlider.new()
+	speed_slider.position = Vector2(766, 467)
+	speed_slider.size = Vector2(212, 16)
+	speed_slider.min_value = 0.1
+	speed_slider.max_value = 2.0
+	speed_slider.step = 0.1
+	speed_slider.value = float(app.replay_speed)
+	speed_slider.mouse_filter = Control.MOUSE_FILTER_STOP
+	speed_slider.tooltip_text = "Время между ходами при автопроигрывании, секунды"
+	speed_slider.value_changed.connect(_on_speed_changed)
+	overlay_layer.add_child(speed_slider)
+
+	var back := _make_button(overlay_layer, "<<", Vector2(768, 486), Vector2(66, 52))
+	back.add_theme_font_size_override("font_size", 22)
 	back.disabled = app.match_state.replay_index <= 0
 	back.pressed.connect(app._replay_step.bind(-1))
-	var forward := _make_button(overlay_layer, ">>", Vector2(878, 488), Vector2(100, 52))
-	forward.add_theme_font_size_override("font_size", 26)
+	var play_text := "II" if bool(app.replay_playing) else "▶"
+	var play := _make_button(overlay_layer, play_text, Vector2(840, 486), Vector2(66, 52))
+	play.add_theme_font_size_override("font_size", 22 if bool(app.replay_playing) else 20)
+	play.tooltip_text = (
+		"Остановить автопроигрывание" if bool(app.replay_playing) else "Запустить автопроигрывание"
+	)
+	play.pressed.connect(app._toggle_replay_autoplay)
+	var forward := _make_button(overlay_layer, ">>", Vector2(912, 486), Vector2(66, 52))
+	forward.add_theme_font_size_override("font_size", 22)
 	forward.disabled = app.match_state.replay_index >= app.match_state.replay_states.size() - 1
 	forward.pressed.connect(app._replay_step.bind(1))
 
@@ -81,5 +126,3 @@ func _draw_replay_controls() -> void:
 	close.add_theme_stylebox_override("hover", _style_box(Color(0.28, 0.07, 0.05, 1.0), Color(1.0, 0.55, 0.40), 2, 6))
 	close.tooltip_text = "Закрыть повтор"
 	close.pressed.connect(app._close_replay)
-
-

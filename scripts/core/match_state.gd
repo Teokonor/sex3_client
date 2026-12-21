@@ -434,8 +434,6 @@ func _is_tarot_board_target(cell: Vector2i) -> bool:
 	if effect == "chariot":
 		return not _is_occupied(cell)
 	if effect == "strength":
-		if tarot_strength_delta == 0:
-			return false
 		var card = board[_cell_index(cell)]
 		return card != null and String(card.get("kind", "card")) == "card"
 	if effect == "wheel":
@@ -451,13 +449,10 @@ func _is_tarot_slot_target(index: int) -> bool:
 	if not _can_choose_tarot():
 		return false
 	var effect := _tarot_effect()
-	if effect == "strength":
-		if tarot_strength_delta == 0:
-			return false
-	elif effect == "sun":
+	if effect == "sun":
 		if tarot_sun_suit.is_empty():
 			return false
-	else:
+	elif effect != "strength":
 		return false
 	if index < 0 or index >= community.size():
 		return false
