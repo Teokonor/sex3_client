@@ -7,7 +7,7 @@ const LOCAL_SERVER_URL := "ws://127.0.0.1:3322/ws"
 const GLOBAL_SERVER_URL := "ws://176.53.245.145:3322/ws"
 # Формат: 0.x.y. Второе число меняется при изменениях сервера,
 # третье — при изменениях только клиента.
-const CLIENT_VERSION := "0.9.0"
+const CLIENT_VERSION := "0.10.0"
 
 
 const SETTINGS_PATH := "user://settings.cfg"
@@ -23,7 +23,6 @@ const TAROT_PROBABILITY_SCREEN := preload("res://scenes/screens/tarot_probabilit
 const REPLAY_BROWSER_SCREEN := preload("res://scenes/screens/replay_browser_screen.tscn")
 const REPLAY_RULES_SCREEN := preload("res://scenes/screens/replay_rules_screen.tscn")
 const REPLAY_CONTROLS_SCREEN := preload("res://scenes/screens/replay_controls_screen.tscn")
-const SUN_SUIT_SCREEN := preload("res://scenes/screens/sun_suit_screen.tscn")
 
 const EXIT_CONFIRM_OVERLAY := preload("res://scenes/overlays/exit_confirm.tscn")
 const VERSION_HISTORY_OVERLAY := preload("res://scenes/overlays/version_history.tscn")
@@ -606,6 +605,10 @@ func _apply_server_state(state: Dictionary) -> void:
 		match_state.match_cannon_range = int(settings_payload.get("cannon_range", 2))
 		if match_state.match_cannon_range not in [2, 3]:
 			match_state.match_cannon_range = 2
+		match_state.refill_mode = String(settings_payload.get("refill_mode", "immediate"))
+		if match_state.refill_mode not in ["immediate", "after_three"]:
+			match_state.refill_mode = "immediate"
+		match_state.refill_delay = clampi(int(settings_payload.get("refill_delay", 4)), 1, 10)
 	match_state.lunar_mode = String(state.get("lunar_mode", match_state.lunar_mode))
 	var lunar_payload = state.get("lunar_energy", {})
 	if lunar_payload is Dictionary:
@@ -684,6 +687,12 @@ func _apply_server_state(state: Dictionary) -> void:
 	while match_state.board.size() < match_state.board_size * match_state.board_size:
 		match_state.board.append(null)
 
+	match_state.pending_refills = {}
+	var pending_refills_payload = state.get("pending_refills", {})
+	if pending_refills_payload is Dictionary:
+		for key in pending_refills_payload.keys():
+			match_state.pending_refills[int(String(key))] = int(pending_refills_payload[key])
+
 	var community_payload = state.get("community", [])
 	match_state.community_slots = int(state.get("community_size", 5))
 	if match_state.community_slots not in [5, 6, 7]:
@@ -731,12 +740,14 @@ func _apply_server_state(state: Dictionary) -> void:
 	if match_state.active_tarots.is_empty():
 		if bool(state.get("fool_active", false)):
 			match_state.active_tarots.append("tarot_fool")
-		if bool(state.get("magician_active", false)):
-			match_state.active_tarots.append("tarot_magician")
+		if bool(state.get("temperance_active", false)):
+			match_state.active_tarots.append("tarot_temperance")
 		if bool(state.get("justice_active", false)):
 			match_state.active_tarots.append("tarot_justice")
 		if bool(state.get("hermit_active", false)):
 			match_state.active_tarots.append("tarot_hermit")
+		if bool(state.get("magician_active", false)):
+			match_state.active_tarots.append("tarot_magician")
 
 	var hp_payload = state.get("hp", {})
 	match_state.king_hp = {
@@ -872,6 +883,9 @@ func _clear_game_view() -> void:
 	match_state.castle_directions = {}
 	match_state.community_auras.clear()
 	match_state.board_auras.clear()
+	match_state.pending_refills.clear()
+	match_state.refill_mode = "immediate"
+	match_state.refill_delay = 4
 	match_state.active_tarots.clear()
 	match_state.current_player = ""
 	match_state.match_cannon_range = 2
@@ -1014,14 +1028,6 @@ func _on_board_cell_pressed(cell: Vector2i) -> void:
 
 func _on_slot_pressed(index: int) -> void:
 	if not match_state.tarot_pending.is_empty():
-		if not match_state._is_tarot_slot_target(index):
-			return
-		var effect := match_state._tarot_effect()
-		if effect == "sun":
-			_send_tarot_choice({
-				"slot": index,
-				"suit": match_state.tarot_sun_suit,
-			})
 		return
 
 	if not match_state._can_interact() or match_state.special_mode.is_empty():
@@ -1501,6 +1507,8 @@ func _handle_tarot_board_cell(cell: Vector2i) -> void:
 	var effect := match_state._tarot_effect()
 	if effect == "chariot":
 		_send_tarot_choice({"cell": [cell.x, cell.y]})
+	elif effect == "moon":
+		_send_tarot_choice({"cell": [cell.x, cell.y]})
 	elif effect == "wheel" and match_state.tarot_wheel_index >= 0:
 		_send_tarot_choice({
 			"index": match_state.tarot_wheel_index,
@@ -1511,21 +1519,33 @@ func _handle_tarot_board_cell(cell: Vector2i) -> void:
 func _on_strength_adjust(delta: int, target_kind: String, value) -> void:
 	if delta != 1 and delta != -1:
 		return
-	if match_state.tarot_pending.is_empty() or match_state._tarot_effect() != "strength":
+	if match_state.tarot_pending.is_empty() or match_state._tarot_effect() != "star":
 		return
-	if target_kind == "board":
-		var cell: Vector2i = value
-		_send_tarot_choice({
-			"target": "board",
-			"cell": [cell.x, cell.y],
-			"delta": delta,
-		})
-	elif target_kind == "community":
+	if target_kind == "community":
 		_send_tarot_choice({
 			"target": "community",
 			"slot": int(value),
 			"delta": delta,
 		})
+
+
+func _on_active_tarot_pressed(tarot_id: String) -> void:
+	if tarot_id.is_empty():
+		return
+	if match_state.tarot_pending.is_empty() or match_state._tarot_effect() != "judgement":
+		return
+	_send_tarot_choice({"tarot_id": tarot_id})
+
+
+func _on_sun_card_suit_pressed(index: int, suit: String) -> void:
+	if suit not in ["c", "d", "h", "s"]:
+		return
+	if match_state.tarot_pending.is_empty() or match_state._tarot_effect() != "sun":
+		return
+	_send_tarot_choice({
+		"slot": index,
+		"suit": suit,
+	})
 
 
 func _on_hand_card_pressed(index: int) -> void:
@@ -1674,10 +1694,6 @@ func _render_overlay() -> void:
 
 	if debug_tarot_mode:
 		_show_overlay(DEBUG_TAROT_SCREEN)
-		return
-
-	if not match_state.tarot_pending.is_empty() and match_state._tarot_effect() == "sun" and match_state.tarot_sun_suit.is_empty():
-		_show_overlay(SUN_SUIT_SCREEN)
 		return
 
 	if not match_state.tarot_pending.is_empty() and match_state._tarot_effect() == "devil":
@@ -1855,13 +1871,6 @@ func _tarot_label(tarot_id: String) -> String:
 
 func _on_debug_tarot_choice(tarot_id: String) -> void:
 	debug_tarot_choice = tarot_id
-	_render()
-
-
-func _on_sun_suit(suit: String) -> void:
-	if suit not in ["c", "d", "h", "s"]:
-		return
-	match_state.tarot_sun_suit = suit
 	_render()
 
 

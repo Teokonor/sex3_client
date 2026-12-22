@@ -110,6 +110,9 @@ var hp_max: Dictionary = {}
 var castle_directions: Dictionary = {}
 var community_auras: Array = []
 var board_auras: Array = []
+var pending_refills: Dictionary = {}
+var refill_mode := "immediate"
+var refill_delay := 4
 var active_tarots: Array = []
 var current_player := ""
 var match_cannon_range := 2
@@ -250,6 +253,21 @@ func _build_hud() -> void:
 	hide_pieces_button.button_up.connect(app._on_hide_pieces_up)
 
 	action_button = _make_button(ui_layer, "НОВАЯ ИГРА", Vector2(710, 528), Vector2(292, 36))
+	action_button.add_theme_color_override("font_color", Color(1.0, 0.78, 0.72))
+	action_button.add_theme_color_override("font_hover_color", Color(1.0, 0.90, 0.84))
+	action_button.add_theme_color_override("font_pressed_color", Color(0.88, 0.58, 0.52))
+	action_button.add_theme_stylebox_override(
+		"normal",
+		_style_box(Color(0.22, 0.045, 0.04, 0.98), Color(0.88, 0.30, 0.26, 0.95), 1, 7)
+	)
+	action_button.add_theme_stylebox_override(
+		"hover",
+		_style_box(Color(0.34, 0.07, 0.06, 1.0), Color(1.0, 0.45, 0.38, 0.98), 2, 7)
+	)
+	action_button.add_theme_stylebox_override(
+		"pressed",
+		_style_box(Color(0.16, 0.03, 0.03, 1.0), Color(0.78, 0.24, 0.20, 0.95), 1, 7)
+	)
 	action_button.pressed.connect(app._on_main_action_pressed)
 
 	debug_tarot_button = _make_button(ui_layer, "ЗАМЕНИТЬ НА ТАРО", Vector2(710, 226), Vector2(292, 28))
@@ -308,6 +326,9 @@ func sync_from(host: Control) -> void:
 	lunar_mode = String(host.match_state.lunar_mode)
 	lunar_energy = host.match_state.lunar_energy
 	special_from_hand = bool(host.match_state.special_from_hand)
+	pending_refills = host.match_state.pending_refills
+	refill_mode = String(host.match_state.refill_mode)
+	refill_delay = int(host.match_state.refill_delay)
 	phase = String(host.match_state.phase)
 	draw_options = host.match_state.draw_options
 	draw_selected = host.match_state.draw_selected
@@ -567,6 +588,13 @@ func _render_board() -> void:
 				texture_rect.position = Vector2(inset, inset)
 				texture_rect.size = card_size
 				texture_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				if (
+					String(card.get("kind", "card")) == "tarot"
+					and not app.match_state._is_board_tarot_playable(
+						String(card.get("id", "")), cell
+					)
+				):
+					texture_rect.modulate = Color(0.42, 0.42, 0.42, 0.82)
 				holder.add_child(texture_rect)
 			else:
 				var empty_texture := TextureRect.new()
@@ -577,6 +605,15 @@ func _render_board() -> void:
 				empty_texture.size = card_size
 				empty_texture.mouse_filter = Control.MOUSE_FILTER_IGNORE
 				holder.add_child(empty_texture)
+				var actual_index: int = app.match_state._cell_index(cell)
+				if (
+					refill_mode == "immediate"
+					and pending_refills.has(actual_index)
+					and not app.match_state._is_occupied(cell)
+				):
+					var remaining := int(pending_refills[actual_index])
+					if remaining > 0:
+						_add_refill_countdown(holder, cell_size, remaining, refill_delay)
 
 			var own_here: bool = own_protected.has(cell)
 			var enemy_here: bool = enemy_protected.has(cell)
@@ -631,6 +668,47 @@ func _render_board() -> void:
 			button.pressed.connect(app._on_board_cell_pressed.bind(cell))
 
 	_render_coordinates()
+
+
+func _add_refill_countdown(
+	holder: Control,
+	cell_size: Vector2,
+	remaining: int,
+	total_steps: int
+) -> void:
+	var steps := maxi(1, total_steps)
+	var filled := clampi(remaining, 1, steps)
+	var center := cell_size * 0.5
+	var radius := minf(cell_size.x, cell_size.y) * 0.245
+	var ring_width := clampf(minf(cell_size.x, cell_size.y) * 0.0375, 1.5, 2.5)
+
+	# Сплошная серая дуга: логические секции не разделены визуальными промежутками.
+	var arc_sweep := TAU * float(filled) / float(steps)
+	var point_segments := maxi(4, int(ceil(24.0 * float(filled) / float(steps))))
+	var points := PackedVector2Array()
+	for point_index in range(point_segments + 1):
+		var angle := -PI * 0.5 + arc_sweep * float(point_index) / float(point_segments)
+		points.append(center + Vector2(cos(angle), sin(angle)) * radius)
+	var arc := Line2D.new()
+	arc.points = points
+	arc.width = ring_width
+	arc.default_color = Color(0.45, 0.45, 0.45, 0.95)
+	arc.antialiased = true
+	holder.add_child(arc)
+
+	var number := _label(
+		holder,
+		str(remaining),
+		Vector2.ZERO,
+		cell_size,
+		int(clampf(minf(cell_size.x, cell_size.y) * 0.30, 12.0, 20.0)),
+		Color(0.08, 0.08, 0.08, 1.0),
+		HORIZONTAL_ALIGNMENT_CENTER
+	)
+	number.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	number.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0))
+	number.add_theme_constant_override("shadow_offset_x", 0)
+	number.add_theme_constant_override("shadow_offset_y", 0)
 
 
 func _render_coordinates() -> void:
@@ -748,6 +826,11 @@ func _render_slots() -> void:
 
 func _render_active_tarot_slots(slot_size: float, slot_gap: float) -> void:
 	var active_x := _active_tarot_x(slot_size, slot_gap)
+	var judgement_target: bool = (
+		not app.match_state.tarot_pending.is_empty()
+		and app.match_state._tarot_effect() == "judgement"
+		and app.match_state._can_choose_tarot()
+	)
 	for i in range(active_tarots.size()):
 		var holder := Control.new()
 		holder.position = Vector2(active_x, SLOT_Y + i * (slot_size + slot_gap))
@@ -762,9 +845,9 @@ func _render_active_tarot_slots(slot_size: float, slot_gap: float) -> void:
 		frame.add_theme_stylebox_override(
 			"panel",
 			_style_box(
-				Color(0.14, 0.08, 0.24, 0.55),
-				Color(0.76, 0.55, 1.0, 0.85),
-				2,
+				Color(0.20, 0.12, 0.04, 0.70) if judgement_target else Color(0.14, 0.08, 0.24, 0.55),
+				GOLD if judgement_target else Color(0.76, 0.55, 1.0, 0.85),
+				3 if judgement_target else 2,
 				7
 			)
 		)
@@ -778,6 +861,12 @@ func _render_active_tarot_slots(slot_size: float, slot_gap: float) -> void:
 		texture_rect.size = Vector2(slot_size - 4.0, slot_size - 4.0)
 		texture_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		holder.add_child(texture_rect)
+
+		if judgement_target:
+			var button := _make_invisible_button(holder, Vector2(slot_size, slot_size))
+			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			button.tooltip_text = "Сбросить постоянную карту таро"
+			button.pressed.connect(app._on_active_tarot_pressed.bind(String(active_tarots[i])))
 
 
 func _add_shield_icon(holder: Control, center: Vector2) -> void:
@@ -1147,45 +1236,33 @@ func _add_tarot_help_button(position: Vector2, tarot_id: String) -> void:
 
 func _render_tarot_actions() -> void:
 	_clear(tarot_actions_layer)
-	if app.match_state.tarot_pending.is_empty() or app.match_state._tarot_effect() != "strength":
+	var effect: String = app.match_state._tarot_effect()
+	if app.match_state.tarot_pending.is_empty() or effect not in ["star", "sun"]:
 		return
 	if not app.match_state._can_choose_tarot():
 		return
-	var cell_px: float = app._board_cell_size()
-	for y in range(board_size):
-		for x in range(board_size):
-			var cell := Vector2i(x, y)
-			if not app.match_state._is_tarot_board_target(cell):
-				continue
-			var shown: Vector2i = app.match_state._display_cell(cell)
-			var cell_pos := BOARD_RECT.position + Vector2(shown.x * cell_px, shown.y * cell_px)
-			var inset := 1.5
-			_add_strength_buttons(
-				cell_pos + Vector2(inset, inset),
-				Vector2(cell_px - inset * 2.0, cell_px - inset * 2.0),
-				"board",
-				cell
-			)
-
 	var slot_size := _community_slot_size()
 	var slot_gap := _community_slot_gap()
 	for index in range(community_slots):
 		if not app.match_state._is_tarot_slot_target(index):
 			continue
 		var slot_pos := Vector2(SLOT_X, SLOT_Y + index * (slot_size + slot_gap))
-		_add_strength_buttons(
-			slot_pos + Vector2(2, 2),
-			Vector2(slot_size - 4.0, slot_size - 4.0),
-			"community",
-			index
-		)
+		var card_pos := slot_pos + Vector2(2, 2)
+		var card_size := Vector2(slot_size - 4.0, slot_size - 4.0)
+		if effect == "star":
+			_add_moon_rank_buttons(card_pos, card_size, index)
+		elif effect == "sun":
+			var card = community[index]
+			var current_suit := ""
+			if card != null:
+				current_suit = String(card.get("suit", ""))
+			_add_sun_suit_buttons(card_pos, card_size, index, current_suit)
 
 
-func _add_strength_buttons(
+func _add_moon_rank_buttons(
 	card_pos: Vector2,
 	card_size: Vector2,
-	target_kind: String,
-	value
+	slot_index: int
 ) -> void:
 	var button_h := clampf(card_size.y * 0.27, 15.0, 20.0)
 	var button_w := clampf((card_size.x - 6.0) * 0.5, 18.0, 30.0)
@@ -1216,7 +1293,59 @@ func _add_strength_buttons(
 			"hover",
 			_style_box(Color(0.22, 0.12, 0.34, 1.0), GOLD, 2, 5)
 		)
-		adjust.pressed.connect(app._on_strength_adjust.bind(delta, target_kind, value))
+		adjust.pressed.connect(app._on_strength_adjust.bind(delta, "community", slot_index))
+
+
+func _add_sun_suit_buttons(
+	card_pos: Vector2,
+	card_size: Vector2,
+	slot_index: int,
+	current_suit: String
+) -> void:
+	var suit_entries := [
+		["h", "♥", "черви", Color(1.0, 0.52, 0.52)],
+		["d", "♦", "бубны", Color(1.0, 0.62, 0.40)],
+		["c", "♣", "крести", Color(0.88, 0.96, 1.0)],
+		["s", "♠", "пики", Color(0.88, 0.96, 1.0)],
+	]
+	var available: Array = []
+	for entry in suit_entries:
+		if String(entry[0]) != current_suit:
+			available.append(entry)
+	if available.is_empty():
+		return
+	var gap := 1.5
+	var margin := 2.0
+	var button_w := (card_size.x - margin * 2.0 - gap * float(available.size() - 1)) / float(available.size())
+	button_w = maxf(button_w, 10.0)
+	var button_h := clampf(card_size.y * 0.27, 15.0, 20.0)
+	var total_w := button_w * float(available.size()) + gap * float(available.size() - 1)
+	var start_x := card_pos.x + (card_size.x - total_w) * 0.5
+	var button_y := card_pos.y + card_size.y - button_h - 3.0
+	for i in range(available.size()):
+		var suit := String(available[i][0])
+		var symbol := String(available[i][1])
+		var suit_name := String(available[i][2])
+		var color: Color = available[i][3]
+		var suit_button := _make_button(
+			tarot_actions_layer,
+			symbol,
+			Vector2(start_x + i * (button_w + gap), button_y),
+			Vector2(button_w, button_h)
+		)
+		suit_button.add_theme_font_size_override("font_size", 12 if button_w >= 15.0 else 10)
+		suit_button.add_theme_color_override("font_color", color)
+		suit_button.add_theme_color_override("font_hover_color", Color(1.0, 0.98, 0.86))
+		suit_button.tooltip_text = "Поменять масть на: %s" % suit_name
+		suit_button.add_theme_stylebox_override(
+			"normal",
+			_style_box(Color(0.12, 0.07, 0.20, 0.96), Color(0.76, 0.55, 1.0, 0.95), 1, 5)
+		)
+		suit_button.add_theme_stylebox_override(
+			"hover",
+			_style_box(Color(0.22, 0.12, 0.34, 1.0), GOLD, 2, 5)
+		)
+		suit_button.pressed.connect(app._on_sun_card_suit_pressed.bind(slot_index, suit))
 
 
 func _render_pieces() -> void:
@@ -1558,7 +1687,7 @@ func _update_status() -> void:
 		and app.match_state._has_random_field_targets()
 	)
 	action_button.text = (
-		"ВЫЙТИ ИЗ ИГРЫ"
+		"Сдаться (Выйти из игры)"
 		if network_state == "playing" and not game_over
 		else "НОВАЯ ИГРА"
 	)
@@ -1600,16 +1729,18 @@ func _tarot_pending_hint() -> String:
 	match app.match_state._tarot_effect():
 		"chariot":
 			return "Таро: выберите свободную клетку."
-		"strength":
-			return "Strength: нажмите −1 или +1 на нужной карте."
+		"star":
+			return "The Star: нажмите −1 или +1 на карте в столе."
+		"moon":
+			return "The Moon: выберите карту на поле без фигуры и щита."
+		"judgement":
+			return "Judgement: выберите активную постоянную карту слева."
 		"wheel":
 			if tarot_wheel_index < 0:
 				return "Wheel of Fortune: выберите подсвеченную карту в руке."
 			return "Wheel of Fortune: выберите подсвеченную карту на поле."
 		"sun":
-			if String(app.match_state.tarot_sun_suit).is_empty():
-				return "The Sun: выберите новую масть."
-			return "The Sun: выберите карту слева."
+			return "The Sun: выберите новую масть на карте в столе."
 		"devil":
 			return "Таро: выберите масть и номинал."
 		"tower":

@@ -27,6 +27,10 @@ const CASTLE_DIRECTION_CELLS := {
 	"nw": Vector2i(-1, -1),
 }
 
+const PERSISTENT_TAROT_IDS := [
+	"tarot_fool", "tarot_justice", "tarot_hermit", "tarot_temperance",
+]
+
 var deck_count := 0
 var discard_count := 0
 var board_size := 5
@@ -41,6 +45,9 @@ var hp_max := {"king": 2, "castle": 5}
 var castle_directions := {}
 var community_auras: Array[int] = []
 var board_auras: Array[int] = []
+var pending_refills: Dictionary = {}
+var refill_mode := "immediate"
+var refill_delay := 4
 var active_tarots: Array[String] = []
 var current_player := ""
 var match_cannon_range := 2
@@ -161,7 +168,7 @@ func _can_collect_for(player: String) -> bool:
 	if card == null:
 		return false
 	if String(card.get("kind", "card")) == "tarot":
-		return true
+		return _is_tarot_playable(String(card.get("id", "")), player)
 	if _all_slots_filled():
 		return false
 
@@ -427,15 +434,66 @@ func _tarot_effect() -> String:
 
 
 
+func _has_moon_field_target() -> bool:
+	for index in range(board.size()):
+		if board[index] == null or board_auras.has(index):
+			continue
+		var cell := Vector2i(index % board_size, int(index / float(board_size)))
+		if not _is_occupied(cell):
+			return true
+	return false
+
+
+func _has_active_persistent_tarot() -> bool:
+	for tarot_id in PERSISTENT_TAROT_IDS:
+		if active_tarots.has(tarot_id):
+			return true
+	return false
+
+
+func _is_tarot_playable(tarot_id: String, side: String) -> bool:
+	var effect := tarot_id.trim_prefix("tarot_")
+	if effect == "sun" or effect == "star":
+		for index in range(community.size()):
+			var card = community[index]
+			if (
+				card != null
+				and String(card.get("kind", "card")) == "card"
+				and not community_auras.has(index)
+			):
+				return true
+		return false
+	if effect == "moon":
+		return _has_moon_field_target()
+	if effect == "death":
+		return _player_has_pieces(_other_player(side))
+	if effect == "judgement":
+		return _has_active_persistent_tarot()
+	return true
+
+
+func _is_board_tarot_playable(tarot_id: String, cell: Vector2i) -> bool:
+	for piece_id in pieces.keys():
+		if pieces[piece_id] == cell:
+			var side := "white" if String(piece_id).begins_with("white_") else "black"
+			return _is_tarot_playable(tarot_id, side)
+	return (
+		_is_tarot_playable(tarot_id, "white")
+		and _is_tarot_playable(tarot_id, "black")
+	)
+
+
 func _is_tarot_board_target(cell: Vector2i) -> bool:
 	if not _can_choose_tarot() or not _in_bounds(cell):
 		return false
 	var effect := _tarot_effect()
 	if effect == "chariot":
 		return not _is_occupied(cell)
-	if effect == "strength":
-		var card = board[_cell_index(cell)]
-		return card != null and String(card.get("kind", "card")) == "card"
+	if effect == "moon":
+		var moon_index := _cell_index(cell)
+		if board[moon_index] == null or board_auras.has(moon_index):
+			return false
+		return not _is_occupied(cell)
 	if effect == "wheel":
 		if tarot_wheel_index < 0:
 			return false
@@ -449,10 +507,7 @@ func _is_tarot_slot_target(index: int) -> bool:
 	if not _can_choose_tarot():
 		return false
 	var effect := _tarot_effect()
-	if effect == "sun":
-		if tarot_sun_suit.is_empty():
-			return false
-	elif effect != "strength":
+	if effect != "star" and effect != "sun":
 		return false
 	if index < 0 or index >= community.size():
 		return false
