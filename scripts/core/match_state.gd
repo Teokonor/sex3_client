@@ -33,6 +33,9 @@ const PERSISTENT_TAROT_IDS := [
 
 var deck_count := 0
 var discard_count := 0
+var deck_cards: Array = []
+var discard_cards: Array = []
+var move_log: Array = []
 var board_size := 5
 var community_slots := 5
 var board: Array = []
@@ -60,7 +63,7 @@ var lunar_energy := {"white": 0, "black": 0}
 var special_from_hand := false
 var phase := "play"
 var hand_mode := "holdem"
-var draw_choice_count := 4
+var draw_choice_count := 6
 var draw_options := {"white": [], "black": []}
 var draw_selected: Array[int] = []
 var draw_confirmed := false
@@ -74,6 +77,7 @@ var my_side := ""
 var opponent_side := ""
 var network_state := "idle"
 var server_error := ""
+var reconnecting := false
 var pending_action := false
 var search_role := ""
 var private_room_code := ""
@@ -97,6 +101,7 @@ var replay_states: Array = []
 func _can_interact() -> bool:
 	return (
 		network_state == "playing"
+		and not reconnecting
 		and not game_over
 		and not pending_action
 		and not replay_mode
@@ -111,6 +116,7 @@ func _can_interact() -> bool:
 func _can_choose_tarot() -> bool:
 	return (
 		network_state == "playing"
+		and not reconnecting
 		and not game_over
 		and not pending_action
 		and not replay_mode
@@ -146,6 +152,7 @@ func _draw_confirmed_for(side: String) -> bool:
 func _can_select_draw() -> bool:
 	return (
 		network_state == "playing"
+		and not reconnecting
 		and not replay_mode
 		and not game_over
 		and not pending_action
@@ -168,7 +175,7 @@ func _can_collect_for(player: String) -> bool:
 	if card == null:
 		return false
 	if String(card.get("kind", "card")) == "tarot":
-		return _is_tarot_playable(String(card.get("id", "")), player)
+		return _is_tarot_playable(String(card.get("id", "")), player, _cell_index(king_cell))
 	if _all_slots_filled():
 		return false
 
@@ -434,13 +441,13 @@ func _tarot_effect() -> String:
 
 
 
-func _has_moon_field_target() -> bool:
+func _has_moon_field_target(exclude_index: int = -1) -> bool:
 	for index in range(board.size()):
+		if index == exclude_index:
+			continue
 		if board[index] == null or board_auras.has(index):
 			continue
-		var cell := Vector2i(index % board_size, int(index / float(board_size)))
-		if not _is_occupied(cell):
-			return true
+		return true
 	return false
 
 
@@ -451,7 +458,7 @@ func _has_active_persistent_tarot() -> bool:
 	return false
 
 
-func _is_tarot_playable(tarot_id: String, side: String) -> bool:
+func _is_tarot_playable(tarot_id: String, side: String, exclude_index: int = -1) -> bool:
 	var effect := tarot_id.trim_prefix("tarot_")
 	if effect == "sun" or effect == "star":
 		for index in range(community.size()):
@@ -464,7 +471,7 @@ func _is_tarot_playable(tarot_id: String, side: String) -> bool:
 				return true
 		return false
 	if effect == "moon":
-		return _has_moon_field_target()
+		return _has_moon_field_target(exclude_index)
 	if effect == "death":
 		return _player_has_pieces(_other_player(side))
 	if effect == "judgement":
@@ -473,13 +480,14 @@ func _is_tarot_playable(tarot_id: String, side: String) -> bool:
 
 
 func _is_board_tarot_playable(tarot_id: String, cell: Vector2i) -> bool:
+	var cell_index := _cell_index(cell)
 	for piece_id in pieces.keys():
 		if pieces[piece_id] == cell:
 			var side := "white" if String(piece_id).begins_with("white_") else "black"
-			return _is_tarot_playable(tarot_id, side)
+			return _is_tarot_playable(tarot_id, side, cell_index)
 	return (
-		_is_tarot_playable(tarot_id, "white")
-		and _is_tarot_playable(tarot_id, "black")
+		_is_tarot_playable(tarot_id, "white", cell_index)
+		and _is_tarot_playable(tarot_id, "black", cell_index)
 	)
 
 
@@ -493,11 +501,14 @@ func _is_tarot_board_target(cell: Vector2i) -> bool:
 		var moon_index := _cell_index(cell)
 		if board[moon_index] == null or board_auras.has(moon_index):
 			return false
-		return not _is_occupied(cell)
+		return true
 	if effect == "wheel":
 		if tarot_wheel_index < 0:
 			return false
-		var card = board[_cell_index(cell)]
+		var wheel_index := _cell_index(cell)
+		if board_auras.has(wheel_index):
+			return false
+		var card = board[wheel_index]
 		return card != null and String(card.get("kind", "card")) == "card"
 	return false
 

@@ -37,7 +37,7 @@ func _build() -> void:
 	text.add_theme_color_override("default_color", UiTheme.TEXT_MAIN)
 
 	if app.leaderboard_loading:
-		text.text = "Загрузка..."
+		text.text = "Обновление статистики..." if bool(app.leaderboard_recalculating) else "Загрузка..."
 	elif not String(app.leaderboard_error).is_empty():
 		text.text = String(app.leaderboard_error)
 	elif app.leaderboard_players.is_empty():
@@ -80,3 +80,8 @@ func _build() -> void:
 	)
 	var back := button(panel, "НАЗАД", Vector2(220, 416), Vector2(180, 36))
 	back.pressed.connect(app._close_leaderboard)
+	var refresh := button(panel, "↻", Vector2(410, 416), Vector2(36, 36))
+	refresh.add_theme_font_size_override("font_size", 22)
+	refresh.tooltip_text = "Пересчитать статистику по файлам повторов"
+	refresh.disabled = bool(app.leaderboard_loading)
+	refresh.pressed.connect(app._refresh_leaderboard_from_replays)

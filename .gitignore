@@ -15,6 +15,12 @@ export.cfg
 export/
 build/
 dist/
+# Release artifacts are attached to GitHub Releases, not committed to git.
+/Sex3.exe
+/Sex3.pck
+/Sex3.console.exe
+/Sex3.apk
+*.idsig
 *.tmp
 *.bak
 *.new

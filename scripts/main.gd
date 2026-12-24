@@ -7,7 +7,7 @@ const LOCAL_SERVER_URL := "ws://127.0.0.1:3322/ws"
 const GLOBAL_SERVER_URL := "ws://176.53.245.145:3322/ws"
 # Формат: 0.x.y. Второе число меняется при изменениях сервера,
 # третье — при изменениях только клиента.
-const CLIENT_VERSION := "0.10.0"
+const CLIENT_VERSION := "0.11.0"
 
 
 const SETTINGS_PATH := "user://settings.cfg"
@@ -34,6 +34,8 @@ const GAME_OVER_OVERLAY := preload("res://scenes/overlays/game_over.tscn")
 const EMPRESS_OVERLAY := preload("res://scenes/overlays/empress.tscn")
 const DEVIL_OVERLAY := preload("res://scenes/overlays/devil.tscn")
 const TOWER_OVERLAY := preload("res://scenes/overlays/tower.tscn")
+const RECONNECT_OVERLAY := preload("res://scenes/overlays/reconnect.tscn")
+const DECK_VIEWER_OVERLAY := preload("res://scenes/overlays/deck_viewer.tscn")
 
 const RANK_LABEL := {
 	2: "2",
@@ -113,9 +115,16 @@ var show_version_history := false
 var show_leaderboard := false
 var show_combinations := false
 var leaderboard_loading := false
+var leaderboard_recalculating := false
 var leaderboard_error := ""
 var leaderboard_players: Array = []
 var leaderboard_mode := ""
+var show_deck_viewer := false
+var deck_viewer_mode := ""
+var reconnect_retry_delay := 0.0
+var reconnect_resume_sent := false
+var active_check_stage := ""
+var resume_active_pending := false
 var show_manual_settings := false
 var show_archive_settings := false
 var show_find_match_panel := false
@@ -173,6 +182,7 @@ func _center_window() -> void:
 func _process(delta: float) -> void:
 	_poll_network()
 	_poll_replay_socket()
+	_update_reconnect(delta)
 	_update_replay_autoplay(delta)
 	game_screen.update(delta)
 
@@ -340,8 +350,17 @@ func _update_front_controls() -> void:
 		replay_search_input.position = Vector2(292, 146)
 
 
-func _http_base() -> String:
-	var base := server_url
+func _http_base_for_mode(mode: String) -> String:
+	var url := server_url
+	if mode == "local":
+		url = LOCAL_SERVER_URL
+	elif mode == "global":
+		url = GLOBAL_SERVER_URL
+	return _ws_url_to_http(url)
+
+
+func _ws_url_to_http(url: String) -> String:
+	var base := url
 	if base.begins_with("wss://"):
 		base = "https://" + base.substr(6)
 	elif base.begins_with("ws://"):
@@ -349,6 +368,10 @@ func _http_base() -> String:
 	if base.ends_with("/ws"):
 		base = base.substr(0, base.length() - 3)
 	return base
+
+
+func _http_base() -> String:
+	return _http_base_for_mode(server_mode)
 
 
 func _parse_json_body(body: PackedByteArray) -> Dictionary:
@@ -390,6 +413,9 @@ func _select_server_mode(mode: String) -> void:
 
 	network.close()
 	replay_client.close()
+	active_check_stage = ""
+	resume_active_pending = false
+	match_state.reconnecting = false
 	server_mode = mode
 	server_url = LOCAL_SERVER_URL if mode == "local" else GLOBAL_SERVER_URL
 	_save_server_setting()
@@ -474,11 +500,19 @@ func _poll_network() -> void:
 	if network.take_request_sent():
 		if match_state.network_state == "connecting":
 			match_state.network_state = "searching"
-		_render()
+			_render()
 	elif network.take_request_failed():
-		match_state.network_state = "error"
-		match_state.server_error = "Не удалось отправить запрос на матч."
-		_render()
+		if match_state.reconnecting:
+			reconnect_resume_sent = false
+			reconnect_retry_delay = 0.8
+		elif match_state.network_state != "playing":
+			match_state.network_state = "error"
+			match_state.server_error = "Не удалось отправить запрос на матч."
+			_render()
+
+	if (match_state.reconnecting or resume_active_pending) and network.is_open() and not reconnect_resume_sent:
+		reconnect_resume_sent = true
+		_send_json({"type": "resume_match"})
 
 	var close_code := network.take_closed()
 	if close_code < 0:
@@ -486,11 +520,76 @@ func _poll_network() -> void:
 	if close_code == 4401:
 		_logout_local("Сессия истекла. Войдите снова.")
 		return
+	if match_state.reconnecting:
+		reconnect_resume_sent = false
+		reconnect_retry_delay = 0.8
+		return
+	if close_code == 4402 and match_state.network_state == "error":
+		return
+	if match_state.network_state == "playing" and match_state.my_side != "" and not match_state.replay_mode:
+		_begin_reconnect()
+		return
 	if match_state.network_state != "idle" and match_state.network_state != "error":
 		match_state.network_state = "error"
 		match_state.server_error = "Соединение с сервером потеряно."
 		match_state.pending_action = false
 		_render()
+
+
+func _begin_reconnect() -> void:
+	if match_state.replay_mode or match_state.my_side == "" or match_state.game_over:
+		return
+	network.close()
+	confirm_exit = false
+	match_state.reconnecting = true
+	match_state.pending_action = false
+	match_state.server_error = ""
+	match_state.selected_piece_id = ""
+	match_state.special_mode = ""
+	match_state.special_from_hand = false
+	reconnect_retry_delay = 0.0
+	reconnect_resume_sent = false
+	_render()
+	_start_reconnect_attempt()
+
+
+func _start_reconnect_attempt() -> void:
+	if not match_state.reconnecting:
+		return
+	reconnect_resume_sent = false
+	if not network.connect_to(auth_client.authenticated_ws_url(server_url)):
+		reconnect_retry_delay = 0.8
+
+
+func _update_reconnect(delta: float) -> void:
+	if not match_state.reconnecting:
+		return
+	if not match_state.game_over:
+		if match_state.phase == "draw":
+			match_state.draw_remaining = maxf(0.0, match_state.draw_remaining - delta)
+		elif match_state.clock_current in ["white", "black"]:
+			var current_side := String(match_state.clock_current)
+			match_state.clock_remaining[current_side] = maxf(
+				0.0,
+				float(match_state.clock_remaining.get(current_side, 0.0)) - delta
+			)
+		game_screen.update_clock_labels()
+	if network.socket == null:
+		reconnect_retry_delay -= delta
+		if reconnect_retry_delay <= 0.0:
+			_start_reconnect_attempt()
+
+
+func _connection_lost_for_match() -> bool:
+	if (
+		match_state.network_state == "playing"
+		and match_state.my_side != ""
+		and not match_state.replay_mode
+		and not match_state.game_over
+	):
+		_begin_reconnect()
+		return true
+	return false
 
 
 func _handle_server_text(text: String) -> void:
@@ -507,6 +606,8 @@ func _handle_server_text(text: String) -> void:
 				match_state.server_error = auth_client.version_mismatch_text(auth_client.server_version)
 				match_state.network_state = "error"
 				match_state.pending_action = false
+				match_state.reconnecting = false
+				resume_active_pending = false
 				network.clear_pending()
 				network.close()
 				_render()
@@ -517,8 +618,14 @@ func _handle_server_text(text: String) -> void:
 			match_state.server_error = String(message.get("message", auth_client.version_mismatch_text(auth_client.server_version)))
 			match_state.network_state = "error"
 			match_state.pending_action = false
+			match_state.reconnecting = false
+			resume_active_pending = false
 			network.clear_pending()
 			_render()
+		"reconnected":
+			var reconnected_state = message.get("state")
+			if reconnected_state is Dictionary:
+				_handle_reconnected(reconnected_state)
 		"searching":
 			match_state.network_state = "searching"
 			match_state.search_role = String(message.get("role", match_state.search_role))
@@ -554,13 +661,26 @@ func _handle_server_text(text: String) -> void:
 					match_state.private_room_code = ""
 					match_state.search_role = ""
 					private_code_copied = false
+				match_state.reconnecting = false
+				resume_active_pending = false
+				match_state.network_state = "playing"
 				_apply_server_state(state_value)
 				match_state.network_state = "playing"
 				match_state.pending_action = false
 				match_state.server_error = ""
 				_render()
 		"error":
-			match_state.server_error = String(message.get("message", "Ошибка сервера."))
+			var error_text := String(message.get("message", "Ошибка сервера."))
+			if match_state.reconnecting or resume_active_pending:
+				resume_active_pending = false
+				match_state.reconnecting = false
+				network.close()
+				match_state.network_state = "error"
+				match_state.server_error = error_text
+				match_state.pending_action = false
+				_render()
+				return
+			match_state.server_error = error_text
 			match_state.pending_action = false
 			show_find_match_panel = false
 			find_match_error = ""
@@ -579,7 +699,33 @@ func _handle_server_text(text: String) -> void:
 			_render()
 		"resigned":
 			auth_client.auth_rating = int(message.get("rating", auth_client.auth_rating))
+			match_state.reconnecting = false
+			resume_active_pending = false
 			_enter_lobby()
+
+
+func _handle_reconnected(state_value: Dictionary) -> void:
+	if match_state.replay_mode:
+		return
+	if match_state.my_side == "":
+		_clear_game_view()
+	game_screen.collapse_rules()
+	show_leaderboard = false
+	show_combinations = false
+	show_version_history = false
+	show_deck_viewer = false
+	replay_browser_open = false
+	confirm_exit = false
+	match_state.reconnecting = false
+	resume_active_pending = false
+	reconnect_resume_sent = false
+	match_state.network_state = "playing"
+	_apply_server_state(state_value)
+	match_state.network_state = "playing"
+	match_state.reconnecting = false
+	match_state.pending_action = false
+	match_state.server_error = ""
+	_render()
 
 
 func _apply_server_state(state: Dictionary) -> void:
@@ -780,6 +926,26 @@ func _apply_server_state(state: Dictionary) -> void:
 	match_state.current_player = String(state.get("current_player", ""))
 	match_state.deck_count = int(state.get("deck_count", 0))
 	match_state.discard_count = int(state.get("discard_count", 0))
+	match_state.deck_cards = []
+	var deck_cards_payload = state.get("deck_cards", [])
+	if deck_cards_payload is Array:
+		for card_payload in deck_cards_payload:
+			var deck_card = _card_from_network(card_payload)
+			if deck_card != null:
+				match_state.deck_cards.append(deck_card)
+	match_state.discard_cards = []
+	var discard_cards_payload = state.get("discard_cards", [])
+	if discard_cards_payload is Array:
+		for card_payload in discard_cards_payload:
+			var discard_card = _card_from_network(card_payload)
+			if discard_card != null:
+				match_state.discard_cards.append(discard_card)
+	match_state.move_log = []
+	var move_log_payload = state.get("move_log", [])
+	if move_log_payload is Array:
+		for entry in move_log_payload:
+			if entry is Dictionary:
+				match_state.move_log.append(entry.duplicate(true))
 	var clock_value = state.get("clock")
 	if clock_value is Dictionary:
 		match_state.clock_remaining = {
@@ -900,7 +1066,7 @@ func _clear_game_view() -> void:
 	match_state.lunar_energy = {"white": 0, "black": 0}
 	match_state.phase = "play"
 	match_state.hand_mode = "holdem"
-	match_state.draw_choice_count = 4
+	match_state.draw_choice_count = 6
 	match_state.draw_options = {"white": [], "black": []}
 	match_state.draw_selected.clear()
 	match_state.draw_confirmed = false
@@ -927,6 +1093,14 @@ func _clear_game_view() -> void:
 	result = {}
 	match_state.deck_count = 0
 	match_state.discard_count = 0
+	match_state.deck_cards = []
+	match_state.discard_cards = []
+	match_state.move_log = []
+	match_state.reconnecting = false
+	resume_active_pending = false
+	reconnect_resume_sent = false
+	show_deck_viewer = false
+	deck_viewer_mode = ""
 
 
 func _send_json(payload: Dictionary) -> bool:
@@ -942,9 +1116,10 @@ func _send_action(action: String, extra: Dictionary = {}) -> bool:
 		payload[key] = extra[key]
 
 	if not _send_json(payload):
-		match_state.network_state = "error"
-		match_state.server_error = "Соединение с сервером потеряно."
-		_render()
+		if not _connection_lost_for_match():
+			match_state.network_state = "error"
+			match_state.server_error = "Соединение с сервером потеряно."
+			_render()
 		return false
 
 	match_state.pending_action = true
@@ -963,9 +1138,10 @@ func _send_tarot_choice(extra: Dictionary) -> void:
 	for key in extra.keys():
 		payload[key] = extra[key]
 	if not _send_json(payload):
-		match_state.network_state = "error"
-		match_state.server_error = "Соединение с сервером потеряно."
-		_render()
+		if not _connection_lost_for_match():
+			match_state.network_state = "error"
+			match_state.server_error = "Соединение с сервером потеряно."
+			_render()
 		return
 	match_state.pending_action = true
 	match_state.server_error = ""
@@ -977,6 +1153,11 @@ func _send_tarot_choice(extra: Dictionary) -> void:
 # ---------------------------------------------------------------------------
 
 func _on_piece_pressed(piece_id: String) -> void:
+	if not match_state.tarot_pending.is_empty():
+		if match_state._can_choose_tarot() and match_state.pieces.has(piece_id):
+			var tarot_cell: Vector2i = match_state.pieces[piece_id]
+			_handle_tarot_board_cell(tarot_cell)
+		return
 	if not match_state._can_interact():
 		return
 	if not match_state.special_mode.is_empty():
@@ -1098,12 +1279,6 @@ func _on_lunar_card_pressed(kind: String) -> void:
 	_render()
 
 
-func _on_skip_pressed() -> void:
-	if not match_state._can_interact() or match_state._has_any_action(match_state.my_side):
-		return
-	_send_action("skip")
-
-
 func _on_hide_pieces_down() -> void:
 	match_state.pieces_hidden = true
 	_render()
@@ -1184,9 +1359,9 @@ func _on_create_match_pressed() -> void:
 	settings_store.hand_mode = String(settings_store.game_settings.get("hand_mode", "holdem"))
 	if settings_store.hand_mode not in ["holdem", "draw"]:
 		settings_store.hand_mode = "holdem"
-	settings_store.draw_choice_count = int(settings_store.game_settings.get("draw_choice_count", 4))
-	if settings_store.draw_choice_count not in [3, 4, 5, 6]:
-		settings_store.draw_choice_count = 4
+	settings_store.draw_choice_count = int(settings_store.game_settings.get("draw_choice_count", 6))
+	if settings_store.draw_choice_count < 3 or settings_store.draw_choice_count > 8:
+		settings_store.draw_choice_count = 6
 	game_screen.collapse_rules()
 	_render()
 
@@ -1386,6 +1561,118 @@ func _adjust_clock_increment(delta: int) -> void:
 	_render()
 
 
+func _after_auth_success() -> void:
+	_enter_lobby()
+	active_check_stage = "global"
+	_request_active_match_stage()
+
+
+func _saved_auth_token(mode: String) -> String:
+	var config := ConfigFile.new()
+	if config.load(SETTINGS_PATH) == OK:
+		return String(config.get_value("auth", "token_" + mode, ""))
+	return ""
+
+
+func _request_active_match_stage() -> void:
+	var mode := active_check_stage
+	if mode != "global" and mode != "local":
+		active_check_stage = ""
+		_render()
+		return
+	var token := _saved_auth_token(mode)
+	if token.is_empty():
+		_advance_active_check_stage()
+		return
+	var request := HTTPRequest.new()
+	request.timeout = 6.0
+	add_child(request)
+	request.request_completed.connect(_on_active_match_completed.bind(request, mode, token))
+	var headers := PackedStringArray(["Authorization: Bearer " + token])
+	var error := request.request(
+		_http_base_for_mode(mode) + "/auth/active_match",
+		headers,
+		HTTPClient.METHOD_GET
+	)
+	if error != OK:
+		request.queue_free()
+		_advance_active_check_stage()
+
+
+func _advance_active_check_stage() -> void:
+	if active_check_stage == "global":
+		active_check_stage = "local"
+		_request_active_match_stage()
+	else:
+		active_check_stage = ""
+		_render()
+
+
+func _on_active_match_completed(
+	result: int,
+	code: int,
+	_headers: PackedStringArray,
+	body: PackedByteArray,
+	request: HTTPRequest,
+	mode: String,
+	token: String
+) -> void:
+	request.queue_free()
+	if active_check_stage != mode:
+		return
+	if result == HTTPRequest.RESULT_SUCCESS and code == 200:
+		var payload := _parse_json_body(body)
+		if bool(payload.get("active", false)):
+			var server_value := String(payload.get("server_version", ""))
+			var state_value = payload.get("state")
+			if auth_client.versions_compatible(server_value) and state_value is Dictionary:
+				active_check_stage = ""
+				_activate_server_for_mode(mode, token, String(payload.get("username", "")))
+				_resume_active_match_into_game(state_value)
+				return
+	_advance_active_check_stage()
+
+
+func _activate_server_for_mode(mode: String, token: String, username: String) -> void:
+	if mode != server_mode:
+		network.close()
+		replay_client.close()
+		server_mode = mode
+		server_url = LOCAL_SERVER_URL if mode == "local" else GLOBAL_SERVER_URL
+		_save_server_setting()
+	server_url = LOCAL_SERVER_URL if server_mode == "local" else GLOBAL_SERVER_URL
+	auth_client.auth_token = token
+	auth_client.authenticated = true
+	if not username.is_empty():
+		auth_client.auth_username = username
+		nickname = username
+	auth_client.save_auth_token_for_mode(mode, token)
+
+
+func _resume_active_match_into_game(state_value: Dictionary) -> void:
+	network.close()
+	replay_client.close()
+	replay_browser_open = false
+	match_state.replay_mode = false
+	_enter_lobby()
+	game_screen.collapse_rules()
+	match_state.network_state = "playing"
+	match_state.pending_action = false
+	match_state.server_error = ""
+	_apply_server_state(state_value)
+	match_state.network_state = "playing"
+	match_state.reconnecting = false
+	match_state.pending_action = false
+	resume_active_pending = true
+	reconnect_resume_sent = false
+	reconnect_retry_delay = 0.0
+	_render()
+	if not network.connect_to(auth_client.authenticated_ws_url(server_url)):
+		resume_active_pending = false
+		if not match_state.game_over:
+			_begin_reconnect()
+
+
 func _submit_auth() -> void:
 	auth_client.submit()
 
@@ -1453,13 +1740,18 @@ func _confirm_exit() -> void:
 	confirm_exit = false
 	if _send_json({"type": "resign"}):
 		_enter_lobby()
-	else:
+	elif not _connection_lost_for_match():
 		match_state.network_state = "error"
 		match_state.server_error = "Не удалось выйти из игры: соединение потеряно."
 		_render()
 
 
 func _enter_lobby() -> void:
+	if network.is_open() and not match_state.replay_mode and match_state.my_side != "":
+		_send_json({"type": "leave_match"})
+	active_check_stage = ""
+	resume_active_pending = false
+	match_state.reconnecting = false
 	match_state.pending_action = false
 	network.clear_pending()
 	confirm_exit = false
@@ -1566,9 +1858,10 @@ func _on_draw_card_pressed(index: int) -> void:
 	if not match_state.draw_selected.has(index) and match_state.draw_selected.size() >= 2:
 		return
 	if not _send_json({"type": "action", "action": "draw_toggle", "index": index}):
-		match_state.network_state = "error"
-		match_state.server_error = "Соединение с сервером потеряно."
-		_render()
+		if not _connection_lost_for_match():
+			match_state.network_state = "error"
+			match_state.server_error = "Соединение с сервером потеряно."
+			_render()
 		return
 	match_state.server_error = ""
 
@@ -1577,9 +1870,10 @@ func _on_draw_confirm_pressed() -> void:
 	if not match_state._can_confirm_draw():
 		return
 	if not _send_json({"type": "action", "action": "draw_confirm"}):
-		match_state.network_state = "error"
-		match_state.server_error = "Соединение с сервером потеряно."
-		_render()
+		if not _connection_lost_for_match():
+			match_state.network_state = "error"
+			match_state.server_error = "Соединение с сервером потеряно."
+			_render()
 		return
 	match_state.pending_action = true
 	match_state.server_error = ""
@@ -1639,9 +1933,10 @@ func _on_empress_cell(index: int) -> void:
 
 func _send_tic_tac_toe(index: int) -> void:
 	if not _send_json({"type": "action", "action": "tic_tac_toe", "cell": index}):
-		match_state.network_state = "error"
-		match_state.server_error = "Соединение с сервером потеряно."
-		_render()
+		if not _connection_lost_for_match():
+			match_state.network_state = "error"
+			match_state.server_error = "Соединение с сервером потеряно."
+			_render()
 		return
 	match_state.pending_action = true
 	_render()
@@ -1660,6 +1955,14 @@ func _render_overlay() -> void:
 
 	if not auth_client.authenticated:
 		_show_overlay(AUTH_SCREEN)
+		return
+
+	if match_state.reconnecting:
+		_show_overlay(RECONNECT_OVERLAY)
+		return
+
+	if show_deck_viewer:
+		_show_overlay(DECK_VIEWER_OVERLAY)
 		return
 
 	if tarot_help_visible:
@@ -1774,6 +2077,7 @@ func _open_leaderboard() -> void:
 	leaderboard_error = ""
 	leaderboard_mode = server_mode
 	leaderboard_loading = true
+	leaderboard_recalculating = false
 	_render()
 	_request_leaderboard()
 
@@ -1781,19 +2085,37 @@ func _open_leaderboard() -> void:
 func _close_leaderboard() -> void:
 	show_leaderboard = false
 	leaderboard_loading = false
+	leaderboard_recalculating = false
 	_render()
 
 
-func _request_leaderboard() -> void:
+func _request_leaderboard(recalculate: bool = false) -> void:
 	var request := HTTPRequest.new()
 	add_child(request)
 	request.request_completed.connect(_on_leaderboard_completed.bind(request))
-	var error := request.request(_http_base() + "/leaderboard", PackedStringArray(), HTTPClient.METHOD_GET)
+	var method := HTTPClient.METHOD_POST if recalculate else HTTPClient.METHOD_GET
+	var path := "/leaderboard/recalculate" if recalculate else "/leaderboard"
+	var error := request.request(
+		_http_base_for_mode(leaderboard_mode) + path,
+		PackedStringArray(),
+		method
+	)
 	if error != OK:
 		request.queue_free()
 		leaderboard_loading = false
+		leaderboard_recalculating = false
 		leaderboard_error = "Не удалось подключиться к серверу."
 		_render()
+
+
+func _refresh_leaderboard_from_replays() -> void:
+	if leaderboard_loading:
+		return
+	leaderboard_recalculating = true
+	leaderboard_loading = true
+	leaderboard_error = ""
+	_render()
+	_request_leaderboard(true)
 
 
 func _on_leaderboard_completed(
@@ -1805,6 +2127,7 @@ func _on_leaderboard_completed(
 ) -> void:
 	request.queue_free()
 	leaderboard_loading = false
+	leaderboard_recalculating = false
 	if result != HTTPRequest.RESULT_SUCCESS:
 		leaderboard_error = "Сервер недоступен."
 		_render()
@@ -1822,6 +2145,20 @@ func _on_leaderboard_completed(
 		return
 	var players = payload.get("players", [])
 	leaderboard_players = players if players is Array else []
+	_render()
+
+
+func _open_deck_viewer(mode: String) -> void:
+	if mode != "deck" and mode != "discard":
+		return
+	deck_viewer_mode = mode
+	show_deck_viewer = true
+	_render()
+
+
+func _close_deck_viewer() -> void:
+	show_deck_viewer = false
+	deck_viewer_mode = ""
 	_render()
 
 

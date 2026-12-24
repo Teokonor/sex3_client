@@ -44,8 +44,8 @@ func _build() -> void:
 	var winning_line := "Комбинации обоих игроков равны"
 	if reason == "no_pieces":
 		winning_line = "Ни у одного игрока не осталось фигур на поле"
-	elif reason == "no_moves":
-		winning_line = "Ни один из игроков не может сделать ход"
+	elif reason == "stalemate" or reason == "no_moves":
+		winning_line = "Пат: ни один из игроков не может сделать ход"
 	elif winner != "draw":
 		winning_line = "Победная комбинация: " + String(app.result.get("winner_name", ""))
 	var winning_label := label(

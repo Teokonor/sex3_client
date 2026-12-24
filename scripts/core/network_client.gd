@@ -23,18 +23,47 @@ func request(payload: Dictionary, url: String) -> RequestResult:
 		socket.close()
 		socket = null
 
-	socket = WebSocketPeer.new()
-	if socket.connect_to_url(url) != OK:
-		socket = null
+	_open_socket(url)
+	if socket == null:
 		pending_request = {}
 		return RequestResult.ERROR
 	return RequestResult.CONNECTING
+
+
+func connect_to(url: String) -> bool:
+	"""Открывает WebSocket без отложенной команды (для переподключения)."""
+	pending_request = {}
+	if socket != null:
+		socket.close()
+		socket = null
+	return _open_socket(url)
+
+
+func _open_socket(url: String) -> bool:
+	_closed = false
+	_close_code = -1
+	_request_sent = false
+	_request_failed = false
+	var peer := WebSocketPeer.new()
+	if peer.connect_to_url(url) != OK:
+		socket = null
+		return false
+	socket = peer
+	return true
 
 
 func send(payload: Dictionary) -> bool:
 	if socket == null or socket.get_ready_state() != WebSocketPeer.STATE_OPEN:
 		return false
 	return socket.send_text(JSON.stringify(payload)) == OK
+
+
+func is_open() -> bool:
+	return socket != null and socket.get_ready_state() == WebSocketPeer.STATE_OPEN
+
+
+func is_connecting() -> bool:
+	return socket != null and socket.get_ready_state() == WebSocketPeer.STATE_CONNECTING
 
 
 func cancel() -> void:
@@ -53,6 +82,8 @@ func close() -> void:
 	if socket != null:
 		socket.close()
 		socket = null
+	_closed = false
+	_close_code = -1
 
 
 func clear_pending() -> void:

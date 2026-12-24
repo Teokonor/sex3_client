@@ -64,17 +64,18 @@ var animation_layer: Control
 var walls_layer: Control
 var help_layer: Control
 var tarot_actions_layer: Control
+var rotate_layer: Control
 var ui_layer: Control
 var rules_layer: Control
 
 var turn_label: Label
 var table_label: Label
-var deck_label: Label
+var deck_button: Button
+var discard_button: Button
 var hint_label: Label
 var collect_button: Button
 var draw_confirm_button: Button
 var combinations_button: Button
-var skip_button: Button
 var special_random_button: Button
 var special_cancel_button: Button
 var hide_pieces_button: Button
@@ -95,6 +96,10 @@ var opponent_clock_label: Label
 var rules_button: Button
 var rules_panel: Panel
 var piece_material: ShaderMaterial
+var journal_panel: Panel
+var journal_scroll: ScrollContainer
+var journal_content: HBoxContainer
+var journal_last_signature := ""
 
 var deck_count := 0
 var discard_count := 0
@@ -180,15 +185,16 @@ func _build_piece_material() -> void:
 
 
 func _build_layers() -> void:
+	# Порядок слоёв: карты поля → фигуры → вопросики таро → кнопки поворота пушки.
 	board_layer = _make_full_layer("BoardLayer")
 	slots_layer = _make_full_layer("SlotsLayer")
-	# Кнопки-вопросики таро выше карт поля, но ниже фигур и кнопок поворота пушки.
-	help_layer = _make_full_layer("HelpLayer")
 	hands_layer = _make_full_layer("HandsLayer")
 	pieces_layer = _make_full_layer("PiecesLayer")
 	animation_layer = _make_full_layer("AnimationLayer")
 	walls_layer = _make_full_layer("WallsLayer")
+	help_layer = _make_full_layer("HelpLayer")
 	tarot_actions_layer = _make_full_layer("TarotActionsLayer")
+	rotate_layer = _make_full_layer("RotateLayer")
 	ui_layer = _make_full_layer("UILayer")
 	rules_layer = _make_full_layer("RulesLayer")
 
@@ -210,21 +216,17 @@ func _build_hud() -> void:
 	history_button.pressed.connect(app._open_version_history)
 	_label(ui_layer, "сетевая партия", Vector2(30, 68), Vector2(170, 16), 10, TEXT_DIM)
 
-	_label(ui_layer, "ОБЩИЕ КАРТЫ", Vector2(30, 104), Vector2(160, 22), 12, TEXT_DIM)
+	_label(ui_layer, "СТОЛ (ОБЩИЕ КАРТЫ)", Vector2(30, 104), Vector2(200, 22), 12, TEXT_DIM)
 	opponent_info_label = _label(ui_layer, "СОПЕРНИК", Vector2(130, 84), Vector2(195, 20), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 	own_hand_label = _label(ui_layer, "ВАША РУКА", Vector2(130, 466), Vector2(195, 20), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 
 	_build_hp_display()
 	_build_status_panel()
 	_build_rules_panel()
+	_build_move_journal()
 
 	collect_button = _make_button(ui_layer, "ВЗЯТЬ КАРТУ", Vector2(28, 468), Vector2(154, 32))
 	collect_button.pressed.connect(app._on_collect_pressed)
-
-	skip_button = _make_button(ui_layer, "ПРОПУСТИТЬ ХОД", Vector2(190, 506), Vector2(130, 32))
-	skip_button.add_theme_font_size_override("font_size", 9)
-	skip_button.pressed.connect(app._on_skip_pressed)
-	skip_button.visible = false
 
 	draw_confirm_button = _make_button(ui_layer, "✓", Vector2(714, HAND_BOTTOM_Y), Vector2(56, HAND_SIZE))
 	draw_confirm_button.add_theme_font_size_override("font_size", 26)
@@ -270,7 +272,7 @@ func _build_hud() -> void:
 	)
 	action_button.pressed.connect(app._on_main_action_pressed)
 
-	debug_tarot_button = _make_button(ui_layer, "ЗАМЕНИТЬ НА ТАРО", Vector2(710, 226), Vector2(292, 28))
+	debug_tarot_button = _make_button(ui_layer, "ЗАМЕНИТЬ НА ТАРО", Vector2(710, 276), Vector2(292, 28))
 	debug_tarot_button.add_theme_font_size_override("font_size", 11)
 	debug_tarot_button.pressed.connect(app._on_debug_tarot_pressed)
 
@@ -339,6 +341,7 @@ func sync_from(host: Control) -> void:
 
 
 func render() -> void:
+	_clear(rotate_layer)
 	_render_board()
 	_render_slots()
 	_render_hands()
@@ -347,6 +350,7 @@ func render() -> void:
 	_render_tarot_help_buttons()
 	_render_tarot_actions()
 	_update_status()
+	_render_journal()
 	move_effects.start_pending()
 
 
@@ -374,6 +378,7 @@ func clear_layers() -> void:
 	_clear(walls_layer)
 	_clear(help_layer)
 	_clear(tarot_actions_layer)
+	_clear(rotate_layer)
 
 
 func cancel_moves() -> void:
@@ -480,10 +485,119 @@ func _build_status_panel() -> void:
 	ui_layer.add_child(panel)
 
 	turn_label = _label(panel, "НЕТ МАТЧА", Vector2(16, 10), Vector2(260, 30), 21, TEXT_MAIN)
-	table_label = _label(panel, "Общие карты: 0 / 5", Vector2(16, 44), Vector2(260, 22), 13, TEXT_MAIN)
-	deck_label = _label(panel, "В колоде: 0", Vector2(16, 66), Vector2(260, 22), 13, TEXT_DIM)
+	table_label = _label(panel, "Стол (общие карты): 0 / 5", Vector2(16, 44), Vector2(260, 22), 13, TEXT_MAIN)
+	deck_button = _make_button(panel, "Колода: 0", Vector2(16, 66), Vector2(126, 24))
+	deck_button.add_theme_font_size_override("font_size", 10)
+	deck_button.tooltip_text = "Посмотреть состав колоды"
+	deck_button.pressed.connect(app._open_deck_viewer.bind("deck"))
+	discard_button = _make_button(panel, "Сброс: 0", Vector2(150, 66), Vector2(126, 24))
+	discard_button.add_theme_font_size_override("font_size", 10)
+	discard_button.tooltip_text = "Посмотреть состав сброса"
+	discard_button.pressed.connect(app._open_deck_viewer.bind("discard"))
 	hint_label = _label(panel, "Нажмите «Новая игра» для поиска соперника.", Vector2(16, 94), Vector2(260, 46), 11, TEXT_DIM)
 	hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+
+
+func _build_move_journal() -> void:
+	journal_panel = Panel.new()
+	journal_panel.position = Vector2(710, 226)
+	journal_panel.size = Vector2(292, 44)
+	journal_panel.add_theme_stylebox_override("panel", _style_box(PANEL_BG, PANEL_BORDER, 1, 8))
+	journal_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui_layer.add_child(journal_panel)
+
+	journal_scroll = ScrollContainer.new()
+	journal_scroll.position = Vector2(8, 4)
+	journal_scroll.size = Vector2(276, 36)
+	journal_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	journal_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	journal_scroll.follow_focus = false
+	journal_scroll.mouse_filter = Control.MOUSE_FILTER_STOP
+	journal_panel.add_child(journal_scroll)
+
+	journal_content = HBoxContainer.new()
+	journal_content.add_theme_constant_override("separation", 18)
+	journal_content.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	journal_content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	journal_scroll.add_child(journal_content)
+
+
+func _render_journal() -> void:
+	if journal_content == null:
+		return
+	var entries: Array = app.match_state.move_log
+	var signature := str(entries.size())
+	if not entries.is_empty() and entries[entries.size() - 1] is Dictionary:
+		var last: Dictionary = entries[entries.size() - 1]
+		signature += "|%s|%s|%s|%s" % [
+			String(last.get("side", "")),
+			String(last.get("piece", "")),
+			String(last.get("kind", "")),
+			String(last.get("text", "")),
+		]
+	if signature == journal_last_signature:
+		return
+	journal_last_signature = signature
+	_clear(journal_content)
+	for entry in entries:
+		if entry is Dictionary:
+			_append_journal_entry(entry)
+	_scroll_journal_to_end.call_deferred()
+
+
+func _append_journal_entry(entry: Dictionary) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	row.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	journal_content.add_child(row)
+
+	var side := String(entry.get("side", ""))
+	var piece := String(entry.get("piece", "king"))
+	var piece_key := side + ("_castle" if piece == "castle" else "_king")
+	var icon := TextureRect.new()
+	icon.texture = PIECE_TEXTURES.get(piece_key, null)
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.custom_minimum_size = Vector2(16, 18)
+	icon.size = Vector2(16, 18)
+	icon.material = piece_material
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	icon.tooltip_text = String(PIECE_NAMES.get(piece_key, ""))
+	row.add_child(icon)
+
+	var kind := String(entry.get("kind", ""))
+	var symbol := ""
+	if kind == "rotate":
+		symbol = "↻"
+	elif kind == "up":
+		symbol = "↑"
+	if not symbol.is_empty():
+		var action_label := _label(
+			row, symbol, Vector2.ZERO, Vector2(14, 18), 15, GOLD, HORIZONTAL_ALIGNMENT_CENTER
+		)
+		action_label.custom_minimum_size = Vector2(14, 18)
+		action_label.size = Vector2(14, 18)
+
+	var text := String(entry.get("text", ""))
+	if not text.is_empty():
+		var move_label := _label(row, text, Vector2.ZERO, Vector2(0, 18), 11, TEXT_MAIN)
+		move_label.custom_minimum_size = Vector2(0, 18)
+		move_label.size = Vector2(0, 18)
+
+
+func _scroll_journal_to_end() -> void:
+	if journal_scroll == null or journal_content == null or not is_inside_tree():
+		return
+	await get_tree().process_frame
+	if journal_scroll == null or journal_content == null:
+		return
+	var scroll_bar := journal_scroll.get_h_scroll_bar()
+	var target := maxf(
+		scroll_bar.max_value if scroll_bar != null else 0.0,
+		journal_content.get_combined_minimum_size().x
+	)
+	journal_scroll.scroll_horizontal = int(target)
 
 
 func _build_rules_panel() -> void:
@@ -1417,6 +1531,7 @@ func _render_pieces() -> void:
 
 
 func _draw_rotate_controls(castle_id: String) -> void:
+	_clear(rotate_layer)
 	var cell: Vector2i = pieces[castle_id]
 	var center: Vector2 = app._board_cell_center(cell)
 	var direction_key := String(castle_directions.get(castle_id, "ne"))
@@ -1434,7 +1549,7 @@ func _add_rotate_button(position: Vector2, step: int, direction: Vector2, toolti
 	holder.position = position
 	holder.size = Vector2(20, 20)
 	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	pieces_layer.add_child(holder)
+	rotate_layer.add_child(holder)
 
 	var button := Button.new()
 	button.position = Vector2.ZERO
@@ -1516,9 +1631,12 @@ func _update_status() -> void:
 		if phase == "draw":
 			turn_label.text = "ВЫБОР КАРТ"
 			turn_label.add_theme_color_override("font_color", GOLD)
-			hint_label.text = "Повтор: выбор карт · шаг %d из %d" % [replay_index, maxi(0, replay_states.size() - 1)]
+			hint_label.text = "Повтор: выбор карт · шаг %d из %d · выбрано %d / 2" % [
+				replay_index,
+				maxi(0, replay_states.size() - 1),
+				app.match_state._draw_selection_for(my_side).size(),
+			]
 			table_label.text = "Таймер выбора: %s" % _format_clock(draw_remaining)
-			deck_label.text = "Выбрано карт: %d / 2" % app.match_state._draw_selection_for(my_side).size()
 		else:
 			turn_label.text = "ПОВТОР"
 			turn_label.add_theme_color_override("font_color", GOLD)
@@ -1535,10 +1653,10 @@ func _update_status() -> void:
 			for card in community:
 				if card != null:
 					filled_replay += 1
-			table_label.text = "Общие карты: %d / %d" % [filled_replay, community_slots]
-			deck_label.text = "В колоде: %d · сброс: %d" % [deck_count, discard_count]
+			table_label.text = "Стол (общие карты): %d / %d" % [filled_replay, community_slots]
+		deck_button.text = "Колода: %d" % deck_count
+		discard_button.text = "Сброс: %d" % discard_count
 		collect_button.visible = false
-		skip_button.visible = false
 		special_random_button.visible = false
 		special_cancel_button.visible = false
 		action_button.visible = false
@@ -1585,8 +1703,8 @@ func _update_status() -> void:
 				if String(result.get("winner", "draw")) == "draw":
 					if game_reason == "no_pieces":
 						hint_label.text = "Ни у одного игрока не осталось фигур."
-					elif game_reason == "no_moves":
-						hint_label.text = "Ни один из игроков не может сделать ход."
+					elif game_reason == "stalemate" or game_reason == "no_moves":
+						hint_label.text = "Пат: ни один из игроков не может сделать ход."
 					else:
 						hint_label.text = "Комбинации обоих игроков равны."
 				else:
@@ -1601,11 +1719,11 @@ func _update_status() -> void:
 				elif draw_selected.size() == 2:
 					hint_label.text = "Нажмите галочку, чтобы подтвердить выбор, или снимите выбор карты."
 				else:
-					hint_label.text = "Выберите две карты из своего списка. Можно выбрать не более двух."
+					hint_label.text = "Выберите две карты из своего списка (выбрано %d / 2)." % draw_selected.size()
 				table_label.text = "Таймер выбора: %s" % _format_clock(draw_remaining)
-				deck_label.text = "Выбрано карт: %d / 2" % draw_selected.size()
+				deck_button.text = "Колода: %d" % deck_count
+				discard_button.text = "Сброс: %d" % discard_count
 				collect_button.visible = false
-				skip_button.visible = false
 				special_random_button.visible = false
 				special_cancel_button.visible = false
 				action_button.visible = false
@@ -1649,7 +1767,7 @@ func _update_status() -> void:
 					elif not selected_piece_id.is_empty():
 						hint_label.text = _movement_hint(selected_piece_id)
 					elif not app.match_state._has_any_action(my_side):
-						hint_label.text = "Нет доступных ходов — пропустите ход."
+						hint_label.text = "Нет доступных ходов — пат."
 					elif not app.match_state._player_has_pieces(opponent_side):
 						hint_label.text = "Соперник потерял фигуры. Заполните 5 карт."
 					else:
@@ -1659,8 +1777,9 @@ func _update_status() -> void:
 	for card in community:
 		if card != null:
 			filled += 1
-	table_label.text = "Общие карты: %d / %d" % [filled, community_slots]
-	deck_label.text = "В колоде: %d · сброс: %d" % [deck_count, discard_count]
+	table_label.text = "Стол (общие карты): %d / %d" % [filled, community_slots]
+	deck_button.text = "Колода: %d" % deck_count
+	discard_button.text = "Сброс: %d" % discard_count
 
 	var king_card = app.match_state._card_under_piece(my_side + "_king")
 	var tarot_ready := king_card != null and String(king_card.get("kind", "card")) == "tarot"
@@ -1675,7 +1794,6 @@ func _update_status() -> void:
 		not app.match_state._can_interact()
 		or (special_mode.is_empty() and not app.match_state._can_collect_for(my_side))
 	)
-	skip_button.visible = app.match_state._can_interact() and not app.match_state._has_any_action(my_side)
 	special_cancel_button.visible = hand_special and app.match_state._can_interact()
 	if special_mode == "eliminate":
 		special_random_button.position = Vector2(190, 468) if hand_special else Vector2(190, 506)
@@ -1732,7 +1850,7 @@ func _tarot_pending_hint() -> String:
 		"star":
 			return "The Star: нажмите −1 или +1 на карте в столе."
 		"moon":
-			return "The Moon: выберите карту на поле без фигуры и щита."
+			return "The Moon: выберите карту на поле без щита."
 		"judgement":
 			return "Judgement: выберите активную постоянную карту слева."
 		"wheel":
@@ -1840,7 +1958,7 @@ func _update_clock_labels() -> void:
 
 
 func _maybe_play_clock_tick() -> void:
-	if game_over or replay_mode or network_state != "playing":
+	if game_over or replay_mode or network_state != "playing" or app.match_state.reconnecting:
 		_last_tick_second = -1
 		return
 	var remaining := (

@@ -108,7 +108,7 @@ func _select_hand_mode(mode: String) -> void:
 
 
 func _on_draw_choice_count_changed(value: float) -> void:
-	var count := clampi(int(value), 3, 6)
+	var count := clampi(int(value), 3, 8)
 	app.settings_store.draw_choice_count = count
 	if draw_choice_count_label != null:
 		draw_choice_count_label.text = str(count)
@@ -168,7 +168,7 @@ func _apply_create_preset(mode: String) -> void:
 	app.settings_store.lunar_cards_mode = "deck"
 	app.settings_store.lunar_energy = 4
 	app.settings_store.hand_mode = "holdem"
-	app.settings_store.draw_choice_count = 4
+	app.settings_store.draw_choice_count = 6
 	app.settings_store.eliminate_count_choice = 8
 	app.settings_store.protect_count_choice = 8
 	app.settings_store.cannon_range_choice = 2
@@ -181,6 +181,8 @@ func _apply_create_preset(mode: String) -> void:
 		app.settings_store.refill_mode = "immediate"
 		app.settings_store.refill_delay_choice = 4
 		app.settings_store.king_hp_choice = 2
+		app.settings_store.hand_mode = "draw"
+		app.settings_store.draw_choice_count = 6
 		app.settings_store.set_preset_probabilities([37, 10, 3, 0, 0])
 	else:
 		app.settings_store.board_size_choice = 5
@@ -206,12 +208,13 @@ func _current_create_preset() -> String:
 		and app.settings_store.clock_increment == 10
 		and not app.settings_store.clock_control_enabled
 		and app.settings_store.lunar_cards_mode == "deck"
-		and app.settings_store.hand_mode == "holdem"
 	)
 	if not common_ok:
 		return ""
 	if (
-		app.settings_store.castle_hp_choice == -1
+		app.settings_store.hand_mode == "draw"
+		and app.settings_store.draw_choice_count == 6
+		and app.settings_store.castle_hp_choice == -1
 		and app.settings_store.tarot_spawn_mode == "count"
 		and app.settings_store.board_size_choice == 5
 		and app.settings_store.cannon_range_choice == 2
@@ -224,7 +227,8 @@ func _current_create_preset() -> String:
 	):
 		return "standard"
 	if (
-		app.settings_store.castle_hp_choice == -1
+		app.settings_store.hand_mode == "holdem"
+		and app.settings_store.castle_hp_choice == -1
 		and app.settings_store.tarot_spawn_mode == "per_cell"
 		and app.settings_store.tarot_cell_probability == 23
 		and app.settings_store.board_size_choice == 5
@@ -453,7 +457,7 @@ func _draw_create_match_overlay() -> void:
 		draw_choice_count_slider.position = Vector2(500, 140)
 		draw_choice_count_slider.size = Vector2(346, 20)
 		draw_choice_count_slider.min_value = 3
-		draw_choice_count_slider.max_value = 6
+		draw_choice_count_slider.max_value = 8
 		draw_choice_count_slider.step = 1
 		draw_choice_count_slider.value = app.settings_store.draw_choice_count
 		draw_choice_count_slider.mouse_filter = Control.MOUSE_FILTER_STOP

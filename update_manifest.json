@@ -1,25 +1,26 @@
 {
-    "version":  "0.10.0",
+    "version":  "0.11.0",
+    "release_tag":  "v0.11.0",
     "files":  [
                   {
                       "path":  "Sex3.exe",
-                      "sha256":  "b38c61f9803fb06f919bb94e380b5f7ce47c1880c89a5e880bd1cc2125fcc040",
-                      "size":  103076864
+                      "sha256":  "3d19ee4a764e8bb153bfa7f811f98e0dfb0139c9e0c8bc6b76b93d3ed09185bf",
+                      "size":  109168640
                   },
                   {
                       "path":  "Sex3.pck",
-                      "sha256":  "f25b2233b0339671722deaf42dc60c77bd45c86c618678489eb5903cd6356db3",
-                      "size":  597296
+                      "sha256":  "55ac4aac750c09a0d527924bab01692fc9ac6de2f21330fbbd6f46561ad3bfb6",
+                      "size":  614772
                   },
                   {
                       "path":  "Sex3.console.exe",
-                      "sha256":  "97e20a5486101371a7335bdc09be59900a4722dd02f4f54a644fc55e0fc6c30a",
+                      "sha256":  "9af1acf41b811b5645bf22932e7a7a78cfdaeb2e15dc43e6032d77fbe6940f21",
                       "size":  91136
                   },
                   {
                       "path":  "updater.ps1",
-                      "sha256":  "23ed244bc44a17dd9d5bcaf78d8b31fc3f98f1cec69f4e3b78110c69e510fa02",
-                      "size":  8076
+                      "sha256":  "083862de8c25d9b1bb094840f634716b6a729a0506bc53633af2c832d3be34be",
+                      "size":  9205
                   }
               ]
 }

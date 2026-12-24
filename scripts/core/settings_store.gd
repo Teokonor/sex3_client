@@ -27,7 +27,7 @@ var castle_hp_choice := -1
 var lunar_cards_mode := "deck"
 var lunar_energy := 4
 var hand_mode := "holdem"
-var draw_choice_count := 4
+var draw_choice_count := 6
 
 
 func load_game() -> void:
@@ -87,9 +87,9 @@ func load_game() -> void:
 		var saved_hand_mode := String(config.get_value("game", "hand_mode", "holdem"))
 		if saved_hand_mode not in ["holdem", "draw"]:
 			saved_hand_mode = "holdem"
-		var saved_draw_count := int(config.get_value("game", "draw_choice_count", 4))
-		if saved_draw_count not in [3, 4, 5, 6]:
-			saved_draw_count = 4
+		var saved_draw_count := int(config.get_value("game", "draw_choice_count", 6))
+		if saved_draw_count < 3 or saved_draw_count > 8:
+			saved_draw_count = 6
 		game_settings["king_hp"] = saved_king
 		game_settings["castle_hp"] = saved_castle
 		game_settings["board_size"] = saved_board
@@ -147,9 +147,9 @@ func load_game() -> void:
 	hand_mode = String(game_settings.get("hand_mode", "holdem"))
 	if hand_mode not in ["holdem", "draw"]:
 		hand_mode = "holdem"
-	draw_choice_count = int(game_settings.get("draw_choice_count", 4))
-	if draw_choice_count not in [3, 4, 5, 6]:
-		draw_choice_count = 4
+	draw_choice_count = int(game_settings.get("draw_choice_count", 6))
+	if draw_choice_count < 3 or draw_choice_count > 8:
+		draw_choice_count = 6
 
 
 func save_game() -> void:
@@ -246,6 +246,8 @@ func main_deck_count() -> int:
 
 
 func required_main_deck_count() -> int:
+	if hand_mode == "draw":
+		return board_size_choice * board_size_choice - 4 + 2 * draw_choice_count
 	return board_size_choice * board_size_choice + 8
 
 

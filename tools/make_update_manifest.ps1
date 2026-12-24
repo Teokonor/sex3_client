@@ -33,8 +33,10 @@ foreach ($relative in $files) {
     }
 }
 
+$releaseTag = if ($version.StartsWith("v")) { $version } else { "v$version" }
 $manifest = [ordered]@{
     version = $version
+    release_tag = $releaseTag
     files = $entries
 }
 $json = $manifest | ConvertTo-Json -Depth 5

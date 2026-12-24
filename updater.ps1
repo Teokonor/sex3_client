@@ -21,6 +21,7 @@ $RootWithSlash = $Root.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
 $Repo = "Teokonor/sex3_client"
 $Branch = "main"
 $RawBase = "https://raw.githubusercontent.com/$Repo/$Branch"
+$ReleasesBase = "https://github.com/$Repo/releases/download"
 $ExePath = Join-Path $Root "Sex3.exe"
 $PckPath = Join-Path $Root "Sex3.pck"
 $VersionPath = Join-Path $Root "version.txt"
@@ -44,6 +45,14 @@ function Get-RemoteText([string]$Path) {
         "Cache-Control" = "no-cache"
     }
     return ([string]$response.Content).Trim()
+}
+
+function Get-ReleaseAssetUrl([string]$RelativePath) {
+    $encodedParts = @()
+    foreach ($part in ($RelativePath -split "/")) {
+        $encodedParts += [Uri]::EscapeDataString($part)
+    }
+    return $ReleaseBase + "/" + ($encodedParts -join "/")
 }
 
 function Stop-Game {
@@ -109,6 +118,20 @@ try {
     if ([string]::IsNullOrWhiteSpace($targetVersion)) {
         $targetVersion = $remoteVersion
     }
+    if ($targetVersion -ne $remoteVersion) {
+        throw "Версия в update_manifest.json ($targetVersion) не совпадает с version.txt ($remoteVersion)."
+    }
+
+    $releaseTag = [string]$manifest.release_tag
+    if ([string]::IsNullOrWhiteSpace($releaseTag)) {
+        if ($targetVersion.StartsWith("v", [StringComparison]::OrdinalIgnoreCase)) {
+            $releaseTag = $targetVersion
+        } else {
+            $releaseTag = "v$targetVersion"
+        }
+    }
+    $ReleaseBase = $ReleasesBase + "/" + [Uri]::EscapeDataString($releaseTag)
+    Write-Info "Источник файлов: GitHub Release $releaseTag."
 
     Stop-Game
 
@@ -144,12 +167,16 @@ try {
             continue
         }
 
-        Write-Info "Скачиваю $relative..."
+        Write-Info "Скачиваю $relative из релиза $releaseTag..."
         $fileIndex++
         $stageFile = Join-Path $Stage ("file_" + $fileIndex)
-        $url = $RawBase + "/" + $relative + "?nocache=" + [DateTime]::Now.Ticks
-        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $stageFile -Headers @{
-            "Cache-Control" = "no-cache"
+        $url = Get-ReleaseAssetUrl $relative
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $stageFile -Headers @{
+                "Cache-Control" = "no-cache"
+            }
+        } catch {
+            throw "Не удалось скачать $relative из релиза ${releaseTag} ($url): $($_.Exception.Message)"
         }
 
         $actualSize = (Get-Item -LiteralPath $stageFile).Length

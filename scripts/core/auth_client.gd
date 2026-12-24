@@ -219,7 +219,7 @@ func _apply_auth_success(token: String, username: String, rating: int = 1200) ->
 		app.nickname_input.text = username
 	if app.auth_password_input != null:
 		app.auth_password_input.text = ""
-	app._enter_lobby()
+	app._after_auth_success()
 
 
 func logout() -> void:
@@ -257,6 +257,7 @@ func logout_local(message: String = "") -> void:
 	auth_error = message
 	auth_mode = "login"
 	app.nickname = ""
+	app.match_state.reconnecting = false
 	app.match_state.network_state = "idle"
 	save_auth_token_for_mode(String(app.server_mode), "")
 	if app.nickname_input != null:
