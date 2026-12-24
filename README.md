@@ -415,21 +415,26 @@ sex3_server/
    (например, `Версия 0.11.0`), и загрузить в него ассеты:
    `Sex3.exe`, `Sex3.pck`, `Sex3.console.exe`, `updater.ps1` (и при наличии `Sex3.apk`).
 
-Пример через GitHub CLI (`gh`):
+Пример через GitHub CLI (`gh`) — одной строкой:
 
 ```powershell
-$version = (Get-Content version.txt -Raw).Trim()
-gh release create "v$version" `
-  Sex3.exe Sex3.pck Sex3.console.exe updater.ps1 Sex3.apk `
-  --title "Версия $version" `
-  --notes "Изменения версии $version"
+$v=(Get-Content version.txt -Raw).Trim(); gh release create "v$v" Sex3.exe Sex3.pck Sex3.console.exe updater.ps1 Sex3.apk --title "Версия $v" --notes "Изменения версии $v"
 ```
 
 Если релиз уже создан и нужно перезалить файлы:
 
 ```powershell
-gh release upload "v$version" Sex3.exe Sex3.pck Sex3.console.exe updater.ps1 Sex3.apk --clobber
+$v=(Get-Content version.txt -Raw).Trim(); gh release upload "v$v" Sex3.exe Sex3.pck Sex3.console.exe updater.ps1 Sex3.apk --clobber
 ```
+
+Если после `winget install --id GitHub.cli` команда `gh` не находится в уже открытом терминале,
+нужно открыть новый терминал или обновить PATH в текущем:
+
+```powershell
+$env:Path = [Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [Environment]::GetEnvironmentVariable("Path","User")
+```
+
+Либо временно вызывать по полному пути: `& "C:\Program Files\GitHub CLI\gh.exe" ...`.
 
 `Запустить.bat` намеренно не обновляется автоматически и остаётся стабильным;
 `updater.ps1` обновляется через манифест и входит в ассеты релиза.
