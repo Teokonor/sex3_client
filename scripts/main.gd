@@ -7,7 +7,7 @@ const LOCAL_SERVER_URL := "ws://127.0.0.1:3322/ws"
 const GLOBAL_SERVER_URL := "ws://176.53.245.145:3322/ws"
 # Формат: 0.x.y. Второе число меняется при изменениях сервера,
 # третье — при изменениях только клиента.
-const CLIENT_VERSION := "0.11.0"
+const CLIENT_VERSION := "0.12.0"
 
 
 const SETTINGS_PATH := "user://settings.cfg"
@@ -36,6 +36,7 @@ const DEVIL_OVERLAY := preload("res://scenes/overlays/devil.tscn")
 const TOWER_OVERLAY := preload("res://scenes/overlays/tower.tscn")
 const RECONNECT_OVERLAY := preload("res://scenes/overlays/reconnect.tscn")
 const DECK_VIEWER_OVERLAY := preload("res://scenes/overlays/deck_viewer.tscn")
+const SPECTATE_BROWSER_SCREEN := preload("res://scenes/overlays/spectate_browser.tscn")
 
 const RANK_LABEL := {
 	2: "2",
@@ -92,6 +93,12 @@ var replay_month := ""
 var replay_day := ""
 var replay_search := ""
 var replay_client := ReplayClient.new()
+var spectate_client := ReplayClient.new()
+var spectate_browser_open := false
+var spectate_loading := false
+var spectate_error := ""
+var spectate_matches: Array = []
+var spectate_result_dismissed := false
 var replay_data: Dictionary = {}
 var replay_rules_visible := false
 var replay_rules_text := ""
@@ -182,6 +189,7 @@ func _center_window() -> void:
 func _process(delta: float) -> void:
 	_poll_network()
 	_poll_replay_socket()
+	_poll_spectate_socket()
 	_update_reconnect(delta)
 	_update_replay_autoplay(delta)
 	game_screen.update(delta)
@@ -652,6 +660,8 @@ func _handle_server_text(text: String) -> void:
 					"black": int(counts_value.get("black", 0)) if counts_value is Dictionary else 0,
 				}
 				match_state.draw_remaining = float(clock_value.get("draw_remaining", match_state.draw_remaining))
+				var extra_value = clock_value.get("extra_clock")
+				match_state.extra_clock = extra_value.duplicate(true) if extra_value is Dictionary else {}
 				game_screen.sync_from(self)
 				game_screen.update_clock_labels()
 		"match_found", "state":
@@ -731,10 +741,26 @@ func _handle_reconnected(state_value: Dictionary) -> void:
 func _apply_server_state(state: Dictionary) -> void:
 	var previous_player := match_state.current_player
 	var previous_pieces: Dictionary = match_state.pieces.duplicate(true)
+	var was_pending_action := bool(match_state.pending_action)
+	var previous_log_size := match_state.move_log.size()
+	var world_reveal := bool(state.get("world_reveal", false))
+	var world_reveal_move := bool(state.get("world_reveal_move", false))
 	match_state.my_side = String(state.get("you", ""))
 	match_state.opponent_side = String(state.get("opponent", match_state._other_player(match_state.my_side)))
 	match_state.my_nickname = String(state.get("nickname", match_state.my_side))
 	match_state.opponent_nickname = String(state.get("opponent_nickname", match_state.opponent_side))
+	match_state.nicknames = {"white": "", "black": ""}
+	var nicknames_payload = state.get("nicknames", {})
+	if nicknames_payload is Dictionary:
+		for nick_side in ["white", "black"]:
+			if nicknames_payload.has(nick_side):
+				match_state.nicknames[nick_side] = String(nicknames_payload[nick_side])
+	if match_state.my_side in ["white", "black"]:
+		if String(match_state.nicknames.get(match_state.my_side, "")).is_empty():
+			match_state.nicknames[match_state.my_side] = match_state.my_nickname
+		var other_nick_side := "black" if match_state.my_side == "white" else "white"
+		if String(match_state.nicknames.get(other_nick_side, "")).is_empty():
+			match_state.nicknames[other_nick_side] = match_state.opponent_nickname
 	match_state.my_rating = int(state.get("rating", 1200))
 	match_state.opponent_rating = int(state.get("opponent_rating", 1200))
 	var rating_changes = state.get("rating_changes", {})
@@ -816,6 +842,8 @@ func _apply_server_state(state: Dictionary) -> void:
 
 	var empress_raw = state.get("empress")
 	match_state.empress = empress_raw if empress_raw is Dictionary else {}
+	var world_hidden_raw = state.get("world_hidden")
+	match_state.world_hidden = world_hidden_raw if world_hidden_raw is Dictionary else {}
 	var walls_raw = state.get("walls", [])
 	match_state.walls = []
 	if walls_raw is Array:
@@ -958,6 +986,12 @@ func _apply_server_state(state: Dictionary) -> void:
 			"white": int(counts_value.get("white", 0)) if counts_value is Dictionary else 0,
 			"black": int(counts_value.get("black", 0)) if counts_value is Dictionary else 0,
 		}
+	match_state.extra_clock = {}
+	var extra_clock_raw = state.get("extra_clock")
+	if not (extra_clock_raw is Dictionary) and clock_value is Dictionary:
+		extra_clock_raw = clock_value.get("extra_clock")
+	if extra_clock_raw is Dictionary:
+		match_state.extra_clock = extra_clock_raw.duplicate(true)
 	match_state.game_over = bool(state.get("game_over", false))
 	if match_state.game_over:
 		confirm_exit = false
@@ -987,6 +1021,8 @@ func _apply_server_state(state: Dictionary) -> void:
 
 	if (
 		not match_state.replay_mode
+		and not match_state.spectating
+		and not world_reveal
 		and match_state.my_side != ""
 		and previous_player != ""
 		and previous_player != match_state.my_side
@@ -995,9 +1031,39 @@ func _apply_server_state(state: Dictionary) -> void:
 	):
 		game_screen.play_turn_sound()
 
+	# Звук своего хода — тот же, что и у хода соперника.
+	var own_move_finished := (
+		was_pending_action
+		and not world_reveal
+		and not match_state.replay_mode
+		and not match_state.spectating
+		and match_state.my_side != ""
+		and previous_player == match_state.my_side
+		and (
+			match_state.current_player != match_state.my_side
+			or match_state.game_over
+			or match_state.move_log.size() > previous_log_size
+		)
+		and match_state.tarot_pending.is_empty()
+	)
+	if own_move_finished:
+		game_screen.play_turn_sound()
+
+	# Каждый показанный скрытый ход The World сопровождается звуком хода.
+	if (
+		world_reveal
+		and world_reveal_move
+		and not match_state.replay_mode
+		and not match_state.spectating
+	):
+		game_screen.play_turn_sound()
+
 	match_state.selected_piece_id = ""
 	match_state.special_mode = ""
 	match_state.special_from_hand = false
+	match_state.empress_square = -1
+	match_state.empress_promotion_from = -1
+	match_state.empress_promotion_to = -1
 
 
 func _card_from_network(payload):
@@ -1078,6 +1144,11 @@ func _clear_game_view() -> void:
 	tarot_tower_point = Vector2i(-1, -1)
 	tarot_tower_orientation = "vertical"
 	match_state.empress = {}
+	match_state.empress_square = -1
+	match_state.empress_promotion_from = -1
+	match_state.empress_promotion_to = -1
+	match_state.world_hidden = {}
+	match_state.extra_clock = {}
 	match_state.walls = []
 	debug_tarot_mode = false
 	debug_tarot_choice = ""
@@ -1096,6 +1167,8 @@ func _clear_game_view() -> void:
 	match_state.deck_cards = []
 	match_state.discard_cards = []
 	match_state.move_log = []
+	match_state.spectating = false
+	match_state.nicknames = {"white": "", "black": ""}
 	match_state.reconnecting = false
 	resume_active_pending = false
 	reconnect_resume_sent = false
@@ -1749,6 +1822,13 @@ func _confirm_exit() -> void:
 func _enter_lobby() -> void:
 	if network.is_open() and not match_state.replay_mode and match_state.my_side != "":
 		_send_json({"type": "leave_match"})
+	spectate_client.close()
+	spectate_browser_open = false
+	spectate_loading = false
+	spectate_error = ""
+	spectate_matches = []
+	spectate_result_dismissed = false
+	match_state.spectating = false
 	active_check_stage = ""
 	resume_active_pending = false
 	match_state.reconnecting = false
@@ -1905,7 +1985,7 @@ func _display_direction_vector(direction_key: String) -> Vector2:
 # ---------------------------------------------------------------------------
 
 func _render() -> void:
-	if match_state._empress_active():
+	if match_state._empress_visible():
 		game_screen.clear_layers()
 		_clear(overlay_layer)
 		game_screen.sync_from(self)
@@ -1913,6 +1993,9 @@ func _render() -> void:
 		if match_state.replay_mode:
 			if replay_rules_visible:
 				_show_overlay(REPLAY_RULES_SCREEN)
+			elif _spectate_result_visible():
+				_show_overlay(REPLAY_CONTROLS_SCREEN)
+				_show_overlay(GAME_OVER_OVERLAY)
 			else:
 				_show_overlay(REPLAY_CONTROLS_SCREEN)
 		_update_front_controls()
@@ -1924,11 +2007,56 @@ func _render() -> void:
 
 
 func _on_empress_cell(index: int) -> void:
-	if not match_state._empress_active() or match_state.pending_action:
+	if not match_state._can_empress_act():
 		return
-	if String(match_state.empress.get("turn", "")) != match_state.my_side:
+	var game_type := String(match_state.empress.get("game", "tictactoe"))
+	if game_type == "tictactoe":
+		_send_tic_tac_toe(index)
 		return
-	_send_tic_tac_toe(index)
+	_on_empress_board_square(index)
+
+
+func _on_empress_board_square(index: int) -> void:
+	if not match_state._can_empress_act():
+		return
+	match_state.empress_promotion_from = -1
+	match_state.empress_promotion_to = -1
+	var selected := int(match_state.empress_square)
+	var legal_moves: Dictionary = match_state.empress.get("legal_moves", {})
+	if selected >= 0:
+		var key := str(selected)
+		var targets: Array = legal_moves.get(key, [])
+		if targets.has(index):
+			if String(match_state.empress.get("game", "tictactoe")) == "chess":
+				var board: Array = match_state.empress.get("board", [])
+				if selected < board.size() and board[selected] is Dictionary:
+					var piece: Dictionary = board[selected]
+					if String(piece.get("piece", "")) == "p":
+						var target_row := int(index / 8.0)
+						var piece_color := String(piece.get("color", "w"))
+						if (piece_color == "w" and target_row == 0) or (piece_color == "b" and target_row == 7):
+							match_state.empress_promotion_from = selected
+							match_state.empress_promotion_to = index
+							_render()
+							return
+			_send_empress_move(selected, index)
+			return
+	if legal_moves.has(str(index)):
+		match_state.empress_square = index
+		_render()
+		return
+	match_state.empress_square = -1
+	_render()
+
+
+func _on_empress_promotion(choice: String) -> void:
+	if not match_state._can_empress_act():
+		return
+	var from_index := int(match_state.empress_promotion_from)
+	var to_index := int(match_state.empress_promotion_to)
+	if from_index < 0 or to_index < 0:
+		return
+	_send_empress_move(from_index, to_index, choice)
 
 
 func _send_tic_tac_toe(index: int) -> void:
@@ -1939,6 +2067,27 @@ func _send_tic_tac_toe(index: int) -> void:
 			_render()
 		return
 	match_state.pending_action = true
+	_render()
+
+
+func _send_empress_move(from_index: int, to_index: int, promotion: String = "q") -> void:
+	var payload := {
+		"type": "action",
+		"action": "empress_move",
+		"from": from_index,
+		"to": to_index,
+		"promotion": promotion,
+	}
+	if not _send_json(payload):
+		if not _connection_lost_for_match():
+			match_state.network_state = "error"
+			match_state.server_error = "Соединение с сервером потеряно."
+			_render()
+		return
+	match_state.pending_action = true
+	match_state.empress_square = -1
+	match_state.empress_promotion_from = -1
+	match_state.empress_promotion_to = -1
 	_render()
 
 
@@ -1984,12 +2133,18 @@ func _render_overlay() -> void:
 	if match_state.replay_mode:
 		if replay_rules_visible:
 			_show_overlay(REPLAY_RULES_SCREEN)
+		elif _spectate_result_visible():
+			_show_overlay(GAME_OVER_OVERLAY)
 		else:
 			_show_overlay(REPLAY_CONTROLS_SCREEN)
 		return
 
 	if replay_browser_open:
 		_show_overlay(REPLAY_BROWSER_SCREEN)
+		return
+
+	if spectate_browser_open:
+		_show_overlay(SPECTATE_BROWSER_SCREEN)
 		return
 
 	if rules_expanded:
@@ -2262,6 +2417,195 @@ func _on_tower_confirm_pressed() -> void:
 	})
 
 
+func _open_spectate_browser() -> void:
+	if not auth_client.authenticated:
+		_render()
+		return
+	network.close()
+	replay_client.close()
+	spectate_client.close()
+	replay_browser_open = false
+	match_state.replay_mode = false
+	match_state.spectating = false
+	match_state.network_state = "idle"
+	show_create_panel = false
+	spectate_browser_open = true
+	spectate_loading = true
+	spectate_error = ""
+	spectate_matches = []
+	var error := spectate_client.connect_to(auth_client.authenticated_ws_url(server_url))
+	if error != OK:
+		spectate_loading = false
+		spectate_error = "Не удалось подключиться к серверу."
+	else:
+		spectate_client.request({"type": "list_active_matches"})
+	_render()
+
+
+func _close_spectate_browser() -> void:
+	spectate_client.close()
+	spectate_browser_open = false
+	spectate_loading = false
+	spectate_error = ""
+	spectate_matches = []
+	_enter_lobby()
+
+
+func _poll_spectate_socket() -> void:
+	for server_text in spectate_client.poll():
+		_handle_spectate_text(server_text)
+
+	if spectate_client.take_send_failed():
+		spectate_loading = false
+		if spectate_browser_open:
+			spectate_error = "Не удалось отправить запрос на сервер."
+		_render()
+
+	var close_code := spectate_client.take_closed()
+	if close_code < 0:
+		return
+	if close_code == 4401:
+		_logout_local("Сессия истекла. Войдите снова.")
+		return
+	if match_state.spectating:
+		_abort_spectate("Соединение с сервером потеряно.")
+	elif spectate_browser_open:
+		spectate_loading = false
+		spectate_error = "Соединение с сервером потеряно."
+		_render()
+
+
+func _handle_spectate_text(text: String) -> void:
+	var parsed = JSON.parse_string(text)
+	if not parsed is Dictionary:
+		return
+	var message: Dictionary = parsed
+	match String(message.get("type", "")):
+		"active_matches":
+			var items = message.get("matches", [])
+			spectate_matches = items if items is Array else []
+			spectate_loading = false
+			spectate_error = ""
+			_render()
+		"spectate_started":
+			spectate_loading = false
+			var data = message.get("replay")
+			if data is Dictionary:
+				_begin_spectate(data)
+			else:
+				spectate_error = "Некорректные данные матча."
+				_render()
+		"spectate_update":
+			var state_value = message.get("state")
+			if state_value is Dictionary:
+				_spectate_live_update(state_value)
+		"error":
+			var error_text := String(message.get("message", "Ошибка сервера."))
+			if match_state.spectating:
+				_abort_spectate(error_text)
+			elif spectate_browser_open:
+				spectate_loading = false
+				spectate_error = error_text
+				_render()
+			else:
+				spectate_error = error_text
+				_render()
+
+
+func _request_spectate_match(match_id: String) -> void:
+	if match_id.is_empty():
+		return
+	if not spectate_client.is_open():
+		spectate_error = "Нет соединения с сервером."
+		_render()
+		return
+	spectate_client.request({"type": "spectate_match", "match_id": match_id})
+	spectate_loading = true
+	spectate_error = ""
+	_render()
+
+
+func _begin_spectate(data: Dictionary) -> void:
+	var states = data.get("states", [])
+	if not states is Array or states.is_empty():
+		spectate_loading = false
+		spectate_error = "В матче нет состояний партии."
+		_render()
+		return
+	replay_client.close()
+	network.close()
+	show_deck_viewer = false
+	deck_viewer_mode = ""
+	confirm_exit = false
+	replay_data = data
+	match_state.replay_states = states
+	match_state.replay_index = 0
+	replay_view_side = "white"
+	replay_playing = false
+	replay_speed = 0.5
+	replay_autoplay_elapsed = 0.0
+	replay_rules_text = String(data.get("rules_text", "Правила партии не сохранены."))
+	spectate_browser_open = false
+	spectate_loading = false
+	spectate_error = ""
+	spectate_result_dismissed = false
+	match_state.spectating = true
+	match_state.replay_mode = true
+	replay_rules_visible = true
+	_apply_replay_state(0)
+
+
+func _spectate_live_update(state_value: Dictionary) -> void:
+	if not match_state.spectating or not match_state.replay_mode:
+		return
+	if match_state.replay_states.is_empty():
+		match_state.replay_states = [state_value.duplicate(true)]
+		_apply_replay_state(0)
+		return
+	var was_at_last := match_state.replay_index >= match_state.replay_states.size() - 1
+	match_state.replay_states.append(state_value.duplicate(true))
+	if was_at_last:
+		replay_playing = false
+		spectate_result_dismissed = false
+		_apply_replay_state(match_state.replay_states.size() - 1)
+	else:
+		_render()
+
+
+func _abort_spectate(message: String) -> void:
+	spectate_client.close()
+	match_state.spectating = false
+	match_state.replay_mode = false
+	replay_playing = false
+	replay_rules_visible = false
+	replay_view_side = "white"
+	replay_data = {}
+	match_state.replay_states = []
+	match_state.replay_index = 0
+	replay_rules_text = ""
+	spectate_browser_open = false
+	spectate_loading = false
+	_enter_lobby()
+	match_state.network_state = "error"
+	match_state.server_error = message
+	_render()
+
+
+func _spectate_result_visible() -> bool:
+	if not match_state.spectating or spectate_result_dismissed:
+		return false
+	if not match_state.replay_mode or replay_rules_visible:
+		return false
+	if match_state.replay_index < match_state.replay_states.size() - 1:
+		return false
+	return bool(match_state.game_over) and not result.is_empty()
+
+
+func _dismiss_spectate_result() -> void:
+	spectate_result_dismissed = true
+	_render()
+
+
 func _open_replay_browser() -> void:
 	if not auth_client.authenticated:
 		_render()
@@ -2386,6 +2730,8 @@ func _begin_replay(data: Dictionary) -> void:
 	replay_client.close()
 	network.close()
 	replay_data = data
+	match_state.spectating = false
+	spectate_result_dismissed = false
 	match_state.replay_states = states
 	match_state.replay_index = 0
 	replay_view_side = "white"
@@ -2404,7 +2750,10 @@ func _begin_replay(data: Dictionary) -> void:
 func _apply_replay_state(index: int) -> void:
 	if match_state.replay_states.is_empty():
 		return
+	var previous_index := match_state.replay_index
 	match_state.replay_index = clampi(index, 0, match_state.replay_states.size() - 1)
+	if match_state.replay_index != previous_index:
+		spectate_result_dismissed = false
 	var state_value = match_state.replay_states[match_state.replay_index]
 	if not state_value is Dictionary:
 		return
@@ -2477,6 +2826,9 @@ func _toggle_replay_side() -> void:
 
 
 func _close_replay() -> void:
+	spectate_client.close()
+	match_state.spectating = false
+	spectate_result_dismissed = false
 	match_state.replay_mode = false
 	replay_playing = false
 	replay_autoplay_elapsed = 0.0

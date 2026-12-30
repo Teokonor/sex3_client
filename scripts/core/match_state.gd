@@ -71,8 +71,15 @@ var draw_remaining := 0.0
 var draw_selected_by_side: Dictionary = {}
 var draw_confirmed_by_side: Dictionary = {}
 var empress: Dictionary = {}
+var empress_square := -1
+var empress_promotion_from := -1
+var empress_promotion_to := -1
+var world_hidden: Dictionary = {}
+var extra_clock: Dictionary = {}
 var walls: Array = []
 var game_over := false
+var spectating := false
+var nicknames := {"white": "", "black": ""}
 var my_side := ""
 var opponent_side := ""
 var network_state := "idle"
@@ -576,5 +583,28 @@ func _display_cell(cell: Vector2i) -> Vector2i:
 
 func _empress_active() -> bool:
 	return bool(empress.get("active", false)) and not game_over
+
+
+func _empress_visible() -> bool:
+	if empress.is_empty():
+		return false
+	if replay_mode or spectating:
+		return not empress.get("board", []).is_empty()
+	return bool(empress.get("active", false)) and not game_over
+
+
+func _can_empress_act() -> bool:
+	return (
+		network_state == "playing"
+		and not reconnecting
+		and not game_over
+		and not pending_action
+		and not replay_mode
+		and not spectating
+		and my_side != ""
+		and not empress.is_empty()
+		and bool(empress.get("active", false))
+		and String(empress.get("turn", "")) == my_side
+	)
 
 

@@ -93,6 +93,10 @@ var opponent_king_hearts_label: Label
 var opponent_castle_hearts_label: Label
 var own_clock_label: Label
 var opponent_clock_label: Label
+var own_extra_clock_label: Label
+var opponent_extra_clock_label: Label
+var own_pause_icon: Control
+var opponent_pause_icon: Control
 var rules_button: Button
 var rules_panel: Panel
 var piece_material: ShaderMaterial
@@ -136,6 +140,7 @@ var server_error := ""
 var search_role := ""
 var pending_action := false
 var clock_remaining: Dictionary = {}
+var extra_clock: Dictionary = {}
 var clock_current := ""
 var clock_move_counts: Dictionary = {}
 var my_nickname := ""
@@ -214,10 +219,10 @@ func _build_hud() -> void:
 	var history_button := _make_button(ui_layer, "ИСТОРИЯ ВЕРСИЙ", Vector2(210, 48), Vector2(180, 24))
 	history_button.add_theme_font_size_override("font_size", 9)
 	history_button.pressed.connect(app._open_version_history)
-	_label(ui_layer, "сетевая партия", Vector2(30, 68), Vector2(170, 16), 10, TEXT_DIM)
+	_label(ui_layer, "сетевая партия", Vector2(30, 68), Vector2(98, 16), 10, TEXT_DIM)
 
-	_label(ui_layer, "СТОЛ (ОБЩИЕ КАРТЫ)", Vector2(30, 104), Vector2(200, 22), 12, TEXT_DIM)
-	opponent_info_label = _label(ui_layer, "СОПЕРНИК", Vector2(130, 84), Vector2(195, 20), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+	_label(ui_layer, "СТОЛ (ОБЩИЕ КАРТЫ)", Vector2(30, 115), Vector2(200, 16), 10, TEXT_DIM)
+	opponent_info_label = _label(ui_layer, "СОПЕРНИК", Vector2(130, 78), Vector2(195, 20), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 	own_hand_label = _label(ui_layer, "ВАША РУКА", Vector2(130, 466), Vector2(195, 20), 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 
 	_build_hp_display()
@@ -310,6 +315,7 @@ func sync_from(host: Control) -> void:
 	search_role = String(host.match_state.search_role)
 	pending_action = bool(host.match_state.pending_action)
 	clock_remaining = host.match_state.clock_remaining
+	extra_clock = host.match_state.extra_clock
 	clock_current = String(host.match_state.clock_current)
 	clock_move_counts = host.match_state.clock_move_counts
 	my_nickname = String(host.match_state.my_nickname)
@@ -462,6 +468,29 @@ func _build_hp_display() -> void:
 
 	opponent_clock_label = _label(ui_layer, "", Vector2(100, 82), Vector2(70, 20), 15, TEXT_MAIN, HORIZONTAL_ALIGNMENT_RIGHT)
 	own_clock_label = _label(ui_layer, "", Vector2(100, 430), Vector2(70, 20), 15, TEXT_MAIN, HORIZONTAL_ALIGNMENT_RIGHT)
+	opponent_extra_clock_label = _label(ui_layer, "", Vector2(106, 101), Vector2(64, 14), 12, GOLD, HORIZONTAL_ALIGNMENT_RIGHT)
+	own_extra_clock_label = _label(ui_layer, "", Vector2(106, 449), Vector2(64, 14), 12, GOLD, HORIZONTAL_ALIGNMENT_RIGHT)
+	opponent_extra_clock_label.visible = false
+	own_extra_clock_label.visible = false
+	opponent_pause_icon = _make_pause_icon(Vector2(84, 86))
+	own_pause_icon = _make_pause_icon(Vector2(84, 434))
+
+
+func _make_pause_icon(position: Vector2) -> Control:
+	var holder := Control.new()
+	holder.position = position
+	holder.size = Vector2(8, 12)
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	holder.visible = false
+	ui_layer.add_child(holder)
+	for x in [0.0, 5.0]:
+		var bar := ColorRect.new()
+		bar.position = Vector2(x, 0)
+		bar.size = Vector2(3, 12)
+		bar.color = GOLD
+		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		holder.add_child(bar)
+	return holder
 
 
 func _make_hp_icon(position: Vector2) -> TextureRect:
@@ -1638,7 +1667,7 @@ func _update_status() -> void:
 			]
 			table_label.text = "Таймер выбора: %s" % _format_clock(draw_remaining)
 		else:
-			turn_label.text = "ПОВТОР"
+			turn_label.text = "ПРОСМОТР" if bool(app.match_state.spectating) else "ПОВТОР"
 			turn_label.add_theme_color_override("font_color", GOLD)
 			hint_label.text = "Ход %d из %d" % [replay_index, maxi(0, replay_states.size() - 1)]
 			if game_over and not result.is_empty():
@@ -1705,6 +1734,12 @@ func _update_status() -> void:
 						hint_label.text = "Ни у одного игрока не осталось фигур."
 					elif game_reason == "stalemate" or game_reason == "no_moves":
 						hint_label.text = "Пат: ни один из игроков не может сделать ход."
+					elif game_reason == "threefold_repetition":
+						hint_label.text = "Ничья: троекратное повторение позиции."
+					elif game_reason == "fifty_moves":
+						hint_label.text = "Ничья: 50 ходов без взятия или применения карт."
+					elif game_reason.begins_with("emperor_"):
+						hint_label.text = "Мини-игра The Emperor решила исход партии."
 					else:
 						hint_label.text = "Комбинации обоих игроков равны."
 				else:
@@ -1755,6 +1790,13 @@ func _update_status() -> void:
 						)
 					else:
 						hint_label.text = "Выберите карту слева или карту на поле для защиты."
+				elif not app.match_state.world_hidden.is_empty():
+					var world_side := String(app.match_state.world_hidden.get("side", ""))
+					var world_remaining := int(app.match_state.world_hidden.get("remaining", 0))
+					if world_side == my_side:
+						hint_label.text = "The World: осталось ходов подряд: %d." % world_remaining
+					else:
+						hint_label.text = "Соперник применяет The World..."
 				elif current_player != my_side:
 					hint_label.text = "Ожидайте хода соперника."
 				else:
@@ -1928,21 +1970,30 @@ func _format_clock(seconds: float) -> String:
 	return "%02d:%02d" % [minutes, secs]
 
 
+func _resolved_extra_clock() -> Dictionary:
+	if not extra_clock.is_empty():
+		return extra_clock
+	if phase == "draw":
+		return {
+			"kind": "draw",
+			"remaining": float(draw_remaining),
+			"side": "both",
+			"active": true,
+		}
+	return {}
+
+
 func _update_clock_labels() -> void:
 	if own_clock_label == null or opponent_clock_label == null:
 		return
 	var draw_phase := phase == "draw"
-	own_clock_label.visible = not draw_phase
-	opponent_clock_label.visible = not draw_phase
+	own_clock_label.visible = true
+	opponent_clock_label.visible = true
 	if my_side.is_empty():
 		_last_tick_second = -1
 		own_clock_label.text = ""
 		opponent_clock_label.text = ""
-		return
-	if draw_phase:
-		if table_label != null:
-			table_label.text = "Таймер выбора: %s" % _format_clock(draw_remaining)
-		_maybe_play_clock_tick()
+		_set_extra_clock_ui(false, false, 0.0)
 		return
 	own_clock_label.text = _format_clock(float(clock_remaining.get(my_side, 0.0)))
 	opponent_clock_label.text = _format_clock(float(clock_remaining.get(opponent_side, 0.0)))
@@ -1954,18 +2005,61 @@ func _update_clock_labels() -> void:
 		"font_color",
 		GOLD if clock_current == opponent_side else TEXT_MAIN
 	)
+
+	var extra := _resolved_extra_clock()
+	var own_extra := false
+	var opponent_extra := false
+	var extra_remaining := 0.0
+	if not extra.is_empty() and bool(extra.get("active", true)):
+		extra_remaining = maxf(0.0, float(extra.get("remaining", 0.0)))
+		var extra_side := String(extra.get("side", ""))
+		var kind := String(extra.get("kind", ""))
+		if kind == "draw" or extra_side == "both":
+			own_extra = true
+			opponent_extra = true
+		elif extra_side == my_side:
+			own_extra = true
+		elif extra_side == opponent_side:
+			opponent_extra = true
+	_set_extra_clock_ui(own_extra, opponent_extra, extra_remaining)
+	if draw_phase and table_label != null:
+		table_label.text = "Таймер выбора: %s" % _format_clock(draw_remaining)
 	_maybe_play_clock_tick()
+
+
+func _set_extra_clock_ui(own_extra: bool, opponent_extra: bool, remaining: float) -> void:
+	if own_extra_clock_label == null or opponent_extra_clock_label == null:
+		return
+	own_extra_clock_label.visible = own_extra
+	opponent_extra_clock_label.visible = opponent_extra
+	if own_pause_icon != null:
+		own_pause_icon.visible = own_extra
+	if opponent_pause_icon != null:
+		opponent_pause_icon.visible = opponent_extra
+	if own_extra:
+		own_extra_clock_label.text = _format_clock(remaining)
+	if opponent_extra:
+		opponent_extra_clock_label.text = _format_clock(remaining)
 
 
 func _maybe_play_clock_tick() -> void:
 	if game_over or replay_mode or network_state != "playing" or app.match_state.reconnecting:
 		_last_tick_second = -1
 		return
-	var remaining := (
-		float(draw_remaining)
-		if phase == "draw"
-		else float(clock_remaining.get(my_side, 0.0))
-	)
+	var remaining := 0.0
+	if phase == "draw":
+		remaining = float(draw_remaining)
+	else:
+		var extra := _resolved_extra_clock()
+		if not extra.is_empty() and bool(extra.get("active", true)):
+			var extra_side := String(extra.get("side", ""))
+			if extra_side == "both" or extra_side == my_side:
+				remaining = float(extra.get("remaining", 0.0))
+			else:
+				_last_tick_second = -1
+				return
+		else:
+			remaining = float(clock_remaining.get(my_side, 0.0))
 	if remaining <= 0.0 or remaining > 10.0:
 		_last_tick_second = -1
 		return

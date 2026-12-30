@@ -61,9 +61,14 @@ func _draw_replay_controls() -> void:
 	strip.color = Color(0.012, 0.035, 0.024, 0.92)
 	strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	overlay_layer.add_child(strip)
+	var mode_title := "ПРОСМОТР" if bool(app.match_state.spectating) else "ПОВТОР"
 	_label(
 		overlay_layer,
-		"ПОВТОР · ход %d из %d" % [app.match_state.replay_index, maxi(0, app.match_state.replay_states.size() - 1)],
+		"%s · ход %d из %d" % [
+			mode_title,
+			app.match_state.replay_index,
+			maxi(0, app.match_state.replay_states.size() - 1),
+		],
 		Vector2(758, 403),
 		Vector2(244, 20),
 		13,
@@ -124,5 +129,5 @@ func _draw_replay_controls() -> void:
 	close.add_theme_color_override("font_color", Color(1.0, 0.72, 0.62))
 	close.add_theme_stylebox_override("normal", _style_box(Color(0.16, 0.045, 0.035, 0.98), Color(0.85, 0.35, 0.28, 0.95), 1, 6))
 	close.add_theme_stylebox_override("hover", _style_box(Color(0.28, 0.07, 0.05, 1.0), Color(1.0, 0.55, 0.40), 2, 6))
-	close.tooltip_text = "Закрыть повтор"
+	close.tooltip_text = "Закрыть просмотр" if bool(app.match_state.spectating) else "Закрыть повтор"
 	close.pressed.connect(app._close_replay)

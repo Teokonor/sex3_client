@@ -70,7 +70,8 @@ func _draw_replay_rules() -> void:
 	rules.add_theme_color_override("default_color", TEXT_MAIN)
 	rules.text = app.replay_rules_text
 	panel.add_child(rules)
-	var button := _make_button(panel, "ПЕРЕЙТИ К ПАРТИИ", Vector2(212, 404), Vector2(240, 40))
+	var go_text := "ПЕРЕЙТИ К МАТЧУ" if bool(app.match_state.spectating) else "ПЕРЕЙТИ К ПАРТИИ"
+	var button := _make_button(panel, go_text, Vector2(212, 404), Vector2(240, 40))
 	button.add_theme_font_size_override("font_size", 14)
 	button.pressed.connect(app._dismiss_replay_rules)
 

@@ -1,6 +1,6 @@
 {
-    "version":  "0.11.0",
-    "release_tag":  "v0.11.0",
+    "version":  "0.12.0",
+    "release_tag":  "v0.12.0",
     "files":  [
                   {
                       "path":  "Sex3.exe",
@@ -9,8 +9,8 @@
                   },
                   {
                       "path":  "Sex3.pck",
-                      "sha256":  "55ac4aac750c09a0d527924bab01692fc9ac6de2f21330fbbd6f46561ad3bfb6",
-                      "size":  614772
+                      "sha256":  "8587bf3b0ef10ee780f3fd8073bf3037c61df40930c540fbfb664ca1706c973d",
+                      "size":  636460
                   },
                   {
                       "path":  "Sex3.console.exe",

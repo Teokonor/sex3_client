@@ -8,8 +8,9 @@ func _build() -> void:
 
 	var winner := String(app.result.get("winner", "draw"))
 	var reason := String(app.result.get("reason", "showdown"))
+	var spectator := bool(app.match_state.spectating)
 
-	if reason == "opponent_left":
+	if reason == "opponent_left" and not spectator:
 		_build_opponent_left(panel, winner)
 		return
 
@@ -25,7 +26,18 @@ func _build() -> void:
 
 	var winner_text := "НИЧЬЯ"
 	var winner_color: Color = UiTheme.GOLD
-	if winner == app.match_state.my_side:
+	if spectator:
+		if winner == "draw":
+			winner_text = "Ничья"
+		else:
+			var winner_nick := String(app.match_state.nicknames.get(winner, ""))
+			if winner_nick.is_empty():
+				winner_nick = String(app.result.get("winner_name", ""))
+			if winner_nick.is_empty():
+				winner_nick = winner
+			winner_text = "Победитель " + winner_nick
+			winner_color = UiTheme.PLAYER_COLORS.get(winner, UiTheme.GOLD)
+	elif winner == app.match_state.my_side:
 		winner_text = "ПОБЕДА"
 		winner_color = UiTheme.PLAYER_COLORS.get(app.match_state.my_side, UiTheme.TEXT_MAIN)
 	elif winner != "draw":
@@ -46,6 +58,14 @@ func _build() -> void:
 		winning_line = "Ни у одного игрока не осталось фигур на поле"
 	elif reason == "stalemate" or reason == "no_moves":
 		winning_line = "Пат: ни один из игроков не может сделать ход"
+	elif reason == "threefold_repetition":
+		winning_line = "Ничья по правилам"
+	elif reason == "fifty_moves":
+		winning_line = "Ничья по правилам"
+	elif reason.begins_with("emperor_"):
+		winning_line = "Мини-игра The Emperor"
+	elif reason == "opponent_left":
+		winning_line = "Соперник сдался"
 	elif winner != "draw":
 		winning_line = "Победная комбинация: " + String(app.result.get("winner_name", ""))
 	var winning_label := label(
@@ -65,10 +85,12 @@ func _build() -> void:
 
 	var own_result: Dictionary = app.result.get(app.match_state.my_side, {})
 	var opponent_result: Dictionary = app.result.get(app.match_state.opponent_side, {})
+	var own_fallback := "ВЫ" if not spectator else ("БЕЛЫЕ" if app.match_state.my_side == "white" else "ЧЁРНЫЕ")
+	var opponent_fallback := "СОПЕРНИК" if not spectator else ("БЕЛЫЕ" if app.match_state.opponent_side == "white" else "ЧЁРНЫЕ")
 	_draw_result_column(
 		panel,
 		Rect2(30, 126, 290, 150),
-		app.match_state.my_nickname if not String(app.match_state.my_nickname).is_empty() else "ВЫ",
+		app.match_state.my_nickname if not String(app.match_state.my_nickname).is_empty() else own_fallback,
 		app.match_state.my_side,
 		String(own_result.get("display_name", "—")),
 		own_result.get("cards", []),
@@ -78,7 +100,7 @@ func _build() -> void:
 	_draw_result_column(
 		panel,
 		Rect2(340, 126, 290, 150),
-		app.match_state.opponent_nickname if not String(app.match_state.opponent_nickname).is_empty() else "СОПЕРНИК",
+		app.match_state.opponent_nickname if not String(app.match_state.opponent_nickname).is_empty() else opponent_fallback,
 		app.match_state.opponent_side,
 		String(opponent_result.get("display_name", "—")),
 		opponent_result.get("cards", []),
@@ -96,8 +118,15 @@ func _build() -> void:
 		HORIZONTAL_ALIGNMENT_CENTER
 	)
 
-	var lobby := button(panel, "В ЛОББИ", Vector2(235, 330), Vector2(190, 38))
-	lobby.pressed.connect(app._enter_lobby)
+	if spectator:
+		var controls := button(panel, "К УПРАВЛЕНИЮ", Vector2(145, 330), Vector2(180, 38))
+		controls.add_theme_font_size_override("font_size", 11)
+		controls.pressed.connect(app._dismiss_spectate_result)
+		var spectator_lobby := button(panel, "В ЛОББИ", Vector2(335, 330), Vector2(180, 38))
+		spectator_lobby.pressed.connect(app._enter_lobby)
+	else:
+		var lobby := button(panel, "В ЛОББИ", Vector2(235, 330), Vector2(190, 38))
+		lobby.pressed.connect(app._enter_lobby)
 
 
 func _build_opponent_left(panel: Panel, winner: String) -> void:
